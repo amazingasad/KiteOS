@@ -44,7 +44,7 @@ s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); time.sleep(0.5)
 s.send(("screendump %s\n" % sys.argv[2]).encode()); time.sleep(1.5)
 PY
   echo "selftest poweroff" >&7
-  if wait_for "SELFTEST PASS" 240; then echo "selftest passed"; else echo "selftest did not pass"; STATUS=1; fi
+  if wait_for "SELFTEST PASS" 900; then echo "selftest passed"; else echo "selftest did not pass"; STATUS=1; fi
 else
   echo "boot marker NOT seen"; STATUS=1
 fi

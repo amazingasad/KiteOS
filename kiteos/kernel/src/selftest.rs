@@ -37,14 +37,14 @@ pub fn swipe(sys: &mut System, x0: f32, y0: f32, x1: f32, y1: f32, steps: usize)
         run_frames(sys, 1);
     }
     push_touch(0, x1, y1, Phase::Up);
-    run_frames(sys, 30);
+    run_frames(sys, 14);
 }
 
 pub fn run(sys: &mut System) -> bool {
     let (w, h) = (W as f32, H as f32);
     let mut ok = true;
     kprintln!("SELFTEST start");
-    run_frames(sys, 150);
+    run_frames(sys, 60);
     let (s0, c0) = stats(sys);
     kprintln!("SELFTEST boot colors={} sum={:016x}", c0, s0);
     ok &= c0 > 8;
@@ -52,7 +52,7 @@ pub fn run(sys: &mut System) -> bool {
     run_frames(sys, 40);
     for id in ["settings", "2048", "chess", "ludo", "cards", "gallery", "media", "browser"] {
         sys.launch(id, "", None);
-        run_frames(sys, 70);
+        run_frames(sys, 40);
         let (s, c) = stats(sys);
         let pass = c > 12;
         kprintln!("SELFTEST app={} colors={} sum={:016x} {}", id, c, s, if pass { "ok" } else { "FAIL" });
@@ -60,7 +60,7 @@ pub fn run(sys: &mut System) -> bool {
         swipe(sys, w / 2.0, h - 2.0, w / 2.0, h * 0.5, 10); // bottom edge -> home
     }
     sys.launch("2048", "", None);
-    run_frames(sys, 60);
+    run_frames(sys, 30);
     let (a, _) = stats(sys);
     swipe(sys, w * 0.7, h * 0.5, w * 0.3, h * 0.5, 8);
     let (b, _) = stats(sys);

@@ -215,10 +215,12 @@ fun RunnerScreen(vm: RunnerViewModel) {
     var snapDialog by remember { mutableStateOf(false) }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val landscape = maxWidth > maxHeight
+        val availW = maxWidth
+        val availH = maxHeight
+        val landscape = availW > availH
         if (landscape) {
             Row(Modifier.fillMaxSize().padding(8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                val skinW = minOf(maxWidth * 0.5f, (maxHeight - 16.dp) / 1.62f)
+                val skinW = minOf(availW * 0.5f, (availH - 16.dp) / 1.62f)
                 PassportSkin(vm, Modifier.width(skinW))
                 Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     StatusLine(vm)
@@ -229,7 +231,7 @@ fun RunnerScreen(vm: RunnerViewModel) {
         } else {
             Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 StatusLine(vm)
-                val skinW = minOf(maxWidth - 16.dp, (maxHeight - 150.dp) / 1.62f)
+                val skinW = minOf(availW - 16.dp, (availH - 150.dp) / 1.62f)
                 PassportSkin(vm, Modifier.width(skinW))
                 Controls(vm, onSnap = { snapDialog = true })
                 if (vm.showConsole) Box(Modifier.weight(1f).fillMaxWidth()) { Console(vm) }
