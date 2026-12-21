@@ -97,19 +97,25 @@ pub fn read(data: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
         }
         let method = u16at(p + 10);
         let crc = u32at(p + 16) as u32;
-        let size = u32at(p + 24);
+        let size = u32at(p + 20); // compressed size
         let nl = u16at(p + 28);
         let el = u16at(p + 30);
         let cl = u16at(p + 32);
         let lho = u32at(p + 42);
         let name = String::from_utf8_lossy(&data[p + 46..p + 46 + nl]).to_string();
-        if method != 0 {
-            return Err(format!("{}: only stored entries are supported", name));
+        if method != 0 && method != 8 {
+            return Err(format!("{}: unsupported ZIP compression method {}", name, method));
         }
         let lnl = u16at(lho + 26);
         let lel = u16at(lho + 28);
         let start = lho + 30 + lnl + lel;
-        let body = data.get(start..start + size).ok_or("truncated entry")?.to_vec();
+        let raw = data.get(start..start + size).ok_or("truncated entry")?;
+        let body = if method == 8 {
+            // re-compressed copies (e.g. a GitHub Actions artifact download) use DEFLATE
+            kite_core::image::inflate_raw(raw).map_err(|e| format!("{}: {}", name, e))?
+        } else {
+            raw.to_vec()
+        };
         if crc32(&body) != crc {
             return Err(format!("{}: crc mismatch", name));
         }

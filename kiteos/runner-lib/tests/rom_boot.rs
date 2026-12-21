@@ -54,3 +54,13 @@ fn boots_rom_via_c_abi() {
         kite_destroy(h);
     }
 }
+
+#[test]
+fn accepts_wrapped_and_deflated_zips() {
+    for var in ["KITEOS_TEST_WRAPPED", "KITEOS_TEST_DEFLATED"] {
+        let Ok(p) = std::env::var(var) else { continue };
+        let z = std::fs::read(p).unwrap();
+        let info = kiteos_native::inspect_rom(&z).unwrap_or_else(|e| panic!("{}: {}", var, e));
+        assert!(info.apps >= 8);
+    }
+}

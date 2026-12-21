@@ -40,8 +40,19 @@ fn json_field(j: &str, key: &str) -> Option<String> {
     }
 }
 
+/// Accepts the ROM ZIP itself, a deflate-recompressed copy, or a ZIP that merely wraps the ROM ZIP
+/// (what the GitHub Actions "download artifact" button produces).
 pub fn inspect_rom(zip: &[u8]) -> Result<RomInfo, String> {
+    inspect_rom_depth(zip, 0)
+}
+
+fn inspect_rom_depth(zip: &[u8], depth: u32) -> Result<RomInfo, String> {
     let files = zipw::read(zip).map_err(|e| format!("not a valid ZIP: {}", e))?;
+    if depth < 2 && !files.iter().any(|(n, _)| n == "kiteos/rom.json") {
+        if let Some((_, inner)) = files.iter().find(|(n, _)| n.to_lowercase().ends_with(".zip")) {
+            return inspect_rom_depth(inner, depth + 1);
+        }
+    }
     let count = files.len();
     let map: BTreeMap<String, Vec<u8>> = files.into_iter().collect();
     let rj = map.get("kiteos/rom.json").ok_or("this ZIP has no kiteos/rom.json (not a KiteOS ROM)")?;
