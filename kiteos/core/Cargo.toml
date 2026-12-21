@@ -1,0 +1,10 @@
+[package]
+name = "kite-core"
+version = "0.1.0"
+edition = "2021"
+description = "KiteOS portable core: renderer, gestures, script VM, UI, shell, net stack, apps"
+
+[features]
+default = []
+
+[dependencies]

@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html><head><title>Engine test</title>
+<style>
+body{margin:0;padding:14px;background:#fff;color:#161836}
+.box{display:flex;gap:8px;margin:8px 0}
+.box div{flex:1;padding:10px;border-radius:12px;color:#fff;text-align:center}
+.a{background:#E5484D}.b{background:#30A46C}.c{background:#3E63DD}
+table td{padding:4px 10px;border:1px solid #C9CCE8}
+</style></head>
+<body>
+<h2>Engine test page</h2>
+<div class="box"><div class="a">flex</div><div class="b">box</div><div class="c">row</div></div>
+<table><tr><td>cell 1</td><td>cell 2</td></tr><tr><td>cell 3</td><td>cell 4</td></tr></table>
+<p id="t">script has not run</p>
+<label><input type="checkbox" id="cb" checked> checkbox</label>
+<script>
+var el = document.getElementById('t');
+el.textContent = 'script ran; 6 * 7 = ' + (6 * 7);
+setTimeout(function () { el.textContent += ' (timer fired)'; }, 400);
+</script>
+<p><a href="kite:///apps/browser/home.html">Back</a></p>
+</body></html>

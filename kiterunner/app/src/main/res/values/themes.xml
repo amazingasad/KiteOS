@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Role: base window theme (dark, edge-to-edge friendly). -->
+<resources>
+    <style name="Theme.KiteRunner" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#FF12131F</item>
+        <item name="android:statusBarColor">#FF12131F</item>
+        <item name="android:navigationBarColor">#FF12131F</item>
+    </style>
+</resources>

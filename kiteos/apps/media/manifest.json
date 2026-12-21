@@ -1,0 +1,1 @@
+{"id":"media","name":"Media","icon":"music","color":"#B06BFF","entry":"main.ks","version":"1.0","description":"Audio (WAV) and video (KMV) player.","permissions":["audio","media","fs"]}

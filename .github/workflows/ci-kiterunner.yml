@@ -1,0 +1,163 @@
+# Role: builds KiteRunner debug + signed release APKs on ubuntu-latest using only Android command-line tools and the Gradle wrapper.
+name: ci-kiterunner
+on:
+  push:
+    branches: [main]
+    paths: ["kiterunner/**", "kiteos/core/**", "kiteos/runner-lib/**", "kiteos/romtool/**", "kiteos/apps/**", ".github/workflows/ci-kiterunner.yml"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "App version (default: VERSION file + build number)"
+        required: false
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  ANDROID_HOME: ${{ github.workspace }}/../android-sdk
+  ANDROID_SDK_ROOT: ${{ github.workspace }}/../android-sdk
+  NDK_VERSION: "27.0.12077973"
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compute version
+        id: v
+        run: |
+          if [ -n "${{ inputs.version }}" ]; then V="${{ inputs.version }}"
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then V="${GITHUB_REF#refs/tags/v}"
+          else V="$(cat VERSION)-dev.${GITHUB_RUN_NUMBER}"; fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Cache Android SDK
+        id: sdkcache
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/../android-sdk
+          key: android-sdk-${{ runner.os }}-ndk27-api35-v1
+
+      - name: Install Android SDK (command-line tools, non-interactive)
+        if: steps.sdkcache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          curl -fsSL -o /tmp/cmdline.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+          unzip -q /tmp/cmdline.zip -d /tmp/cmdline
+          mv /tmp/cmdline/cmdline-tools "$ANDROID_HOME/cmdline-tools/latest"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;${NDK_VERSION}" "cmake;3.22.1"
+
+      - name: Accept licenses (cache hit path)
+        if: steps.sdkcache.outputs.cache-hit == 'true'
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+
+      - name: Cache Rust
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/bin/cargo-ndk
+            target
+          key: runner-rust-${{ runner.os }}-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
+          restore-keys: runner-rust-${{ runner.os }}-
+
+      - name: Rust toolchain + Android targets + cargo-ndk
+        run: |
+          rustup toolchain install stable --profile minimal -t aarch64-linux-android -t armv7-linux-androideabi -t x86_64-linux-android
+          rustup default stable
+          command -v cargo-ndk >/dev/null || cargo install cargo-ndk --locked
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+
+      - name: Test native engine (host)
+        run: |
+          mkdir -p build
+          cargo build --release -p romtool
+          target/release/romtool kfs --apps kiteos/apps --assets rom/assets --out build/system.kfs
+          target/release/romtool rom --version test --kfs build/system.kfs --out build/test-full.zip
+          KITEOS_TEST_ROM="$PWD/build/test-full.zip" cargo test --release -p kiterunner-native
+
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('kiterunner/**/*.gradle*', 'kiterunner/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-${{ runner.os }}-
+
+      - name: Prepare release keystore
+        id: ks
+        env:
+          KS_B64: ${{ secrets.KITE_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.KITE_KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.KITE_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.KITE_KEY_PASSWORD }}
+        run: |
+          KS="$RUNNER_TEMP/release.jks"
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > "$KS"
+            echo "mode=secrets" >> "$GITHUB_OUTPUT"
+          else
+            # No secrets configured: sign with a throwaway key so the release APK still builds (clearly flagged below).
+            KS_PASS="$(openssl rand -hex 8)"; KS_ALIAS="ci-ephemeral"; KEY_PASS="$KS_PASS"
+            keytool -genkeypair -keystore "$KS" -storetype PKCS12 -alias "$KS_ALIAS" -keyalg RSA -keysize 2048 -validity 3650 \
+              -storepass "$KS_PASS" -keypass "$KEY_PASS" -dname "CN=KiteRunner CI ephemeral"
+            echo "mode=ephemeral" >> "$GITHUB_OUTPUT"
+          fi
+          echo "KITE_KEYSTORE_FILE=$KS" >> "$GITHUB_ENV"
+          echo "KITE_KEYSTORE_PASSWORD=$KS_PASS" >> "$GITHUB_ENV"
+          echo "KITE_KEY_ALIAS=$KS_ALIAS" >> "$GITHUB_ENV"
+          echo "KITE_KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
+
+      - name: Build APKs
+        working-directory: kiterunner
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon --stacktrace :app:assembleDebug :app:assembleRelease \
+            -PkiteVersion="${{ steps.v.outputs.version }}" -PkiteVersionCode="${GITHUB_RUN_NUMBER}"
+
+      - name: Verify signature + name artifacts
+        run: |
+          V="${{ steps.v.outputs.version }}"
+          mkdir -p dist
+          cp kiterunner/app/build/outputs/apk/debug/app-debug.apk "dist/kiterunner-$V-debug.apk"
+          cp kiterunner/app/build/outputs/apk/release/app-release.apk "dist/kiterunner-$V-release.apk"
+          APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          "$APKSIGNER" verify --print-certs "dist/kiterunner-$V-release.apk"
+          ls -l dist
+
+      - name: Summary
+        run: |
+          {
+            echo "## KiteRunner ${{ steps.v.outputs.version }}"
+            echo '```'; ls -l dist; echo '```'
+            if [ "${{ steps.ks.outputs.mode }}" = "ephemeral" ]; then
+              echo "> **Release APK signed with a throwaway CI key** (no signing secrets configured). It will not update over a build signed with a different key."
+            else
+              echo "Release APK signed with the repository keystore secrets."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kiterunner-${{ steps.v.outputs.version }}-debug
+          path: dist/kiterunner-${{ steps.v.outputs.version }}-debug.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kiterunner-${{ steps.v.outputs.version }}-release
+          path: dist/kiterunner-${{ steps.v.outputs.version }}-release.apk

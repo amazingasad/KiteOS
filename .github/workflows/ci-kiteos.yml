@@ -1,0 +1,123 @@
+# Role: builds + tests KiteOS (core, apps, aarch64 kernel), packages the flashable ROM ZIP, userland ZIP and Magisk module.
+name: ci-kiteos
+on:
+  push:
+    branches: [main]
+    paths: ["kiteos/**", "rom/**", "tools/**", "Cargo.*", "VERSION", ".github/workflows/ci-kiteos.yml"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "ROM version (default: VERSION file + build number)"
+        required: false
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  rom:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: README/CHANGELOG must be updated with OS changes (PRs)
+        if: github.event_name == 'pull_request'
+        run: |
+          git fetch --depth=1 origin "${{ github.base_ref }}"
+          CH="$(git diff --name-only FETCH_HEAD...HEAD)"
+          if echo "$CH" | grep -qE '^(kiteos/(core|apps|kernel)|rom)/' && ! echo "$CH" | grep -qE '^(README.md|docs/CHANGELOG.md)$'; then
+            echo "::error::OS files changed but README.md / docs/CHANGELOG.md were not updated"; exit 1
+          fi
+
+      - name: Compute version
+        id: v
+        run: |
+          if [ -n "${{ inputs.version }}" ]; then V="${{ inputs.version }}"
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then V="${GITHUB_REF#refs/tags/v}"
+          else V="$(cat VERSION)-dev.${GITHUB_RUN_NUMBER}"; fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+            kiteos/kernel/target
+          key: kiteos-${{ runner.os }}-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', 'rust-toolchain*') }}
+          restore-keys: kiteos-${{ runner.os }}-
+
+      - name: Rust toolchain (stable + aarch64-unknown-none + llvm-tools)
+        run: |
+          rustup toolchain install stable --profile minimal -c llvm-tools -t aarch64-unknown-none
+          rustup default stable
+          rustc --version
+
+      - name: Test portable core, shell, runner engine
+        run: |
+          mkdir -p build/shots
+          cargo test --release --workspace
+
+      - name: Build system image (KFS)
+        run: |
+          cargo build --release -p romtool
+          target/release/romtool kfs --apps kiteos/apps --assets rom/assets --out build/system.kfs
+
+      - name: Build aarch64 kernel
+        working-directory: kiteos/kernel
+        env:
+          KITEOS_KFS: ${{ github.workspace }}/build/system.kfs
+        run: |
+          cargo build --release
+          ELF=target/aarch64-unknown-none/release/kiteos-kernel
+          OBJCOPY="$(find "$(rustc --print sysroot)" -name llvm-objcopy | head -1)"
+          "$OBJCOPY" -O binary "$ELF" "${{ github.workspace }}/build/kernel.img"
+          cp "$ELF" "${{ github.workspace }}/build/kernel.elf"
+          ls -l "${{ github.workspace }}/build"
+
+      - name: Package ROM, userland ROM, Magisk module
+        run: rom/build-rom.sh "${{ steps.v.outputs.version }}" build/kernel.img
+
+      - name: Test recovery installer (fake partition)
+        run: tools/test-installer.sh "dist/kiteos-${{ steps.v.outputs.version }}.zip"
+
+      - name: Summary
+        run: |
+          {
+            echo "## KiteOS ${{ steps.v.outputs.version }}"
+            echo '```'; ls -l dist; echo '```'
+            echo "SHA-256:"; echo '```'; (cd dist && sha256sum *.zip); echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kiteos-${{ steps.v.outputs.version }}
+          path: dist/kiteos-${{ steps.v.outputs.version }}.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kiteos-userland-${{ steps.v.outputs.version }}
+          path: dist/kiteos-${{ steps.v.outputs.version }}-userland.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kiteos-magisk-${{ steps.v.outputs.version }}
+          path: dist/kiteos-magisk-${{ steps.v.outputs.version }}.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kiteos-kernel-${{ steps.v.outputs.version }}
+          path: |
+            build/kernel.img
+            build/kernel.elf
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kiteos-screenshots
+          path: build/shots/*.png
+          if-no-files-found: ignore

@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html>
+<head>
+<title>KiteOS Start</title>
+<style>
+body { margin: 0; padding: 16px; background: #F4F5FF; color: #161836; font-family: sans-serif; }
+h1 { font-size: 26px; margin: 4px 0 2px 0; color: #5E6AD2; }
+p { color: #5C618F; line-height: 1.4; }
+.row { display: flex; gap: 10px; flex-wrap: wrap; margin: 12px 0; }
+.card { background: #FFFFFF; border-radius: 16px; padding: 12px; width: 140px; }
+.card h3 { margin: 0 0 4px 0; font-size: 14px; }
+a { color: #3E63DD; }
+form { display: flex; gap: 6px; margin: 10px 0; }
+input[type=text] { flex: 1; padding: 8px; border-radius: 10px; border: 1px solid #C9CCE8; }
+button { padding: 8px 14px; border-radius: 10px; background: #5E6AD2; color: #FFFFFF; }
+#out { margin-top: 8px; font-weight: bold; color: #30A46C; }
+</style>
+</head>
+<body>
+<h1>KiteOS Browser</h1>
+<p>Rendered by KiteOS's own engine: HTML parser, CSS cascade, flexbox-lite layout and a JavaScript subset.</p>
+<div class="row">
+  <div class="card"><h3>Capability test</h3><p><a href="kite:///apps/browser/test.html">Open test page</a></p></div>
+  <div class="card"><h3>About</h3><p><a href="kite:///apps/browser/about.html">What is supported</a></p></div>
+</div>
+<form action="kite:///apps/browser/test.html" method="get">
+  <input type="text" name="q" value="hello">
+  <button type="submit">Go</button>
+</form>
+<p>Click the button to run JavaScript:</p>
+<button id="b" onclick="document.getElementById('out').textContent = 'Clicked ' + (++n) + ' time(s)'">Click me</button>
+<div id="out"></div>
+<script>var n = 0;</script>
+</body>
+</html>

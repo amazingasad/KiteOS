@@ -1,0 +1,270 @@
+//! Headless end-to-end tests: build the real system image from kiteos/apps + rom/assets,
+//! boot `System` on a VirtualHal, drive it with touch events, launch every app.
+use kite_core::fs::KfsBuilder;
+use kite_core::hal::{Hal, VirtualHal};
+use kite_core::gfx::Surface;
+use kite_core::input::*;
+use kite_core::shell::System;
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+/// Hal wrapper so the test keeps a handle to the VirtualHal after boxing.
+struct Shared(Rc<RefCell<VirtualHal>>);
+impl Hal for Shared {
+    fn name(&self) -> &str { "virtual" }
+    fn display_size(&self) -> (i32, i32) { self.0.borrow().display_size() }
+    fn present(&mut self, f: &Surface) { self.0.borrow_mut().present(f) }
+    fn poll_input(&mut self, o: &mut Vec<InputEvent>) { self.0.borrow_mut().poll_input(o) }
+    fn now_ms(&self) -> u64 { self.0.borrow().now_ms() }
+    fn unix_secs(&self) -> u64 { self.0.borrow().unix_secs() }
+    fn log(&mut self, l: &str) { self.0.borrow_mut().log(l) }
+    fn audio_write(&mut self, s: &[i16]) -> usize { self.0.borrow_mut().audio_write(s) }
+    fn audio_space(&self) -> usize { self.0.borrow().audio_space() }
+    fn storage_read(&mut self) -> Option<Vec<u8>> { self.0.borrow_mut().storage_read() }
+    fn storage_write(&mut self, d: &[u8]) { self.0.borrow_mut().storage_write(d) }
+    fn net_mac(&self) -> Option<[u8; 6]> { self.0.borrow().net_mac() }
+    fn net_send(&mut self, f: &[u8]) { self.0.borrow_mut().net_send(f) }
+    fn net_recv(&mut self) -> Option<Vec<u8>> { self.0.borrow_mut().net_recv() }
+    fn host_http_begin(&mut self, u: &str) -> Option<u32> { self.0.borrow_mut().host_http_begin(u) }
+    fn host_http_poll(&mut self) -> Vec<(u32, Result<Vec<u8>, String>)> { self.0.borrow_mut().host_http_poll() }
+    fn battery(&self) -> (u8, bool) { self.0.borrow().battery() }
+    fn host_http_available(&self) -> bool { self.0.borrow().host_http_available() }
+    fn vibrate(&mut self, m: u32) { self.0.borrow_mut().vibrate(m) }
+    fn set_brightness(&mut self, p: u8) { self.0.borrow_mut().set_brightness(p) }
+    fn request_power(&mut self, r: bool) { self.0.borrow_mut().request_power(r) }
+    fn host_export(&mut self, n: &str, d: &[u8]) { self.0.borrow_mut().host_export(n, d) }
+}
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn add_dir(b: &mut KfsBuilder, base: &Path, prefix: &str) {
+    if let Ok(rd) = std::fs::read_dir(base) {
+        let mut v: Vec<_> = rd.flatten().collect();
+        v.sort_by_key(|e| e.file_name());
+        for e in v {
+            let p = e.path();
+            let name = format!("{}/{}", prefix, e.file_name().to_string_lossy());
+            if p.is_dir() {
+                add_dir(b, &p, &name);
+            } else {
+                b.add(&name, std::fs::read(&p).unwrap());
+            }
+        }
+    }
+}
+
+fn build_kfs() -> Vec<u8> {
+    let r = root();
+    let mut b = KfsBuilder::new();
+    add_dir(&mut b, &r.join("kiteos/apps"), "/apps");
+    add_dir(&mut b, &r.join("rom/assets/photos"), "/media/photos");
+    b.add("/system/version", b"test".to_vec());
+    b.add("/system/hosts", b"".to_vec());
+    b.build()
+}
+
+struct Rig {
+    hal: Rc<RefCell<VirtualHal>>,
+    sys: System,
+    t: u64,
+}
+
+impl Rig {
+    fn new(w: i32, h: i32) -> Rig {
+        let hal = Rc::new(RefCell::new(VirtualHal::new(w, h)));
+        let sys = System::new(Box::new(Shared(hal.clone())), build_kfs()).expect("boot");
+        Rig { hal, sys, t: 0 }
+    }
+    fn run(&mut self, frames: usize) {
+        for _ in 0..frames {
+            self.hal.borrow_mut().advance(16);
+            self.t += 16;
+            self.sys.frame();
+        }
+    }
+    fn touch(&mut self, id: u32, x: f32, y: f32, phase: Phase) {
+        let t = self.hal.borrow().clock_ms;
+        self.hal.borrow_mut().push_input(InputEvent::Touch(TouchEvent { id, x, y, phase, t_ms: t }));
+    }
+    fn tap(&mut self, x: f32, y: f32) {
+        self.touch(0, x, y, Phase::Down);
+        self.run(3);
+        self.touch(0, x, y, Phase::Up);
+        self.run(6);
+    }
+    fn swipe(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, steps: usize) {
+        self.touch(0, x0, y0, Phase::Down);
+        self.run(1);
+        for i in 1..=steps {
+            let f = i as f32 / steps as f32;
+            self.touch(0, x0 + (x1 - x0) * f, y0 + (y1 - y0) * f, Phase::Move);
+            self.run(1);
+        }
+        self.touch(0, x1, y1, Phase::Up);
+        self.run(30);
+    }
+    fn unlock(&mut self) {
+        let (w, h) = { let b = self.hal.borrow(); (b.w as f32, b.h as f32) };
+        self.swipe(w / 2.0, h - 20.0, w / 2.0, h * 0.3, 12);
+        self.run(40);
+    }
+    fn checksum(&self) -> u64 {
+        let h = self.hal.borrow();
+        let mut s: u64 = 1469598103934665603;
+        for p in h.frame.iter().step_by(7) {
+            s = (s ^ *p as u64).wrapping_mul(1099511628211);
+        }
+        s
+    }
+    fn distinct_colors(&self) -> usize {
+        let h = self.hal.borrow();
+        let mut v: Vec<u32> = h.frame.iter().step_by(13).copied().collect();
+        v.sort();
+        v.dedup();
+        v.len()
+    }
+    fn logs(&self) -> Vec<String> {
+        self.hal.borrow().log_lines.clone()
+    }
+    fn png(&self, name: &str) {
+        let dir = root().join("build/shots");
+        std::fs::create_dir_all(&dir).ok();
+        let h = self.hal.borrow();
+        std::fs::write(dir.join(name), encode_png(h.w as u32, h.h as u32, &h.frame)).unwrap();
+    }
+}
+
+fn encode_png(w: u32, h: u32, px: &[u32]) -> Vec<u8> {
+    let mut raw = Vec::new();
+    for y in 0..h {
+        raw.push(0);
+        for x in 0..w {
+            let p = px[(y * w + x) as usize];
+            raw.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, p as u8]);
+        }
+    }
+    let mut z = vec![0x78, 0x01];
+    let mut i = 0;
+    while i < raw.len() {
+        let n = (raw.len() - i).min(65535);
+        z.push(if i + n >= raw.len() { 1 } else { 0 });
+        z.extend_from_slice(&(n as u16).to_le_bytes());
+        z.extend_from_slice(&(!(n as u16)).to_le_bytes());
+        z.extend_from_slice(&raw[i..i + n]);
+        i += n;
+    }
+    let (mut a, mut b) = (1u32, 0u32);
+    for &c in &raw {
+        a = (a + c as u32) % 65521;
+        b = (b + a) % 65521;
+    }
+    z.extend_from_slice(&((b << 16) | a).to_be_bytes());
+    let mut out = vec![0x89, b'P', b'N', b'G', 13, 10, 26, 10];
+    let mut chunk = |t: &[u8], d: &[u8]| {
+        out.extend_from_slice(&(d.len() as u32).to_be_bytes());
+        let mut c = t.to_vec();
+        c.extend_from_slice(d);
+        out.extend_from_slice(&c);
+        out.extend_from_slice(&kite_core::fs::crc32(&c).to_be_bytes());
+    };
+    let mut ihdr = Vec::new();
+    ihdr.extend_from_slice(&w.to_be_bytes());
+    ihdr.extend_from_slice(&h.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+    chunk(b"IHDR", &ihdr);
+    chunk(b"IDAT", &z);
+    chunk(b"IEND", &[]);
+    out
+}
+
+const APPS: [&str; 8] = ["settings", "2048", "chess", "ludo", "cards", "gallery", "media", "browser"];
+
+#[test]
+fn boots_and_draws_home() {
+    let mut r = Rig::new(720, 720);
+    r.run(120);
+    assert!(r.hal.borrow().frames_presented > 5, "frames were presented");
+    assert!(r.distinct_colors() > 20, "home screen has content");
+    r.png("home.png");
+}
+
+#[test]
+fn every_app_launches_and_renders() {
+    let mut r = Rig::new(720, 720);
+    r.run(90);
+    r.unlock();
+    for id in APPS {
+        r.sys.launch(id, "", None);
+        r.run(70);
+        let errs: Vec<String> = r.logs().into_iter().filter(|l| l.to_lowercase().contains("error") || l.contains("panic")).collect();
+        assert!(errs.is_empty(), "app {} logged errors: {:?}", id, errs);
+        assert!(r.distinct_colors() > 12, "app {} drew something", id);
+        r.png(&format!("app_{}.png", id));
+        r.swipe(360.0, 718.0, 360.0, 400.0, 10);
+    }
+}
+
+#[test]
+fn gestures_change_the_screen() {
+    let mut r = Rig::new(720, 720);
+    r.run(90);
+    r.unlock();
+    r.sys.launch("2048", "", None);
+    r.run(60);
+    let app = r.checksum();
+    // top edge -> shade
+    r.swipe(360.0, 2.0, 360.0, 500.0, 12);
+    r.png("shade.png");
+    assert_ne!(app, r.checksum(), "shade changes the screen");
+    r.swipe(360.0, 500.0, 360.0, 20.0, 12);
+    // right edge -> switcher
+    r.swipe(718.0, 360.0, 200.0, 360.0, 12);
+    r.png("switcher.png");
+    r.tap(360.0, 360.0);
+    r.run(40);
+    // bottom edge -> home
+    r.swipe(360.0, 718.0, 360.0, 300.0, 12);
+    r.run(40);
+    r.png("home_after.png");
+}
+
+#[test]
+fn lock_screen_draws_and_unlocks() {
+    let mut r = Rig::new(720, 720);
+    r.run(60);
+    r.sys.lock();
+    r.run(60);
+    let locked = r.checksum();
+    r.png("lock.png");
+    r.swipe(360.0, 700.0, 360.0, 200.0, 12);
+    r.run(40);
+    assert_ne!(locked, r.checksum(), "unlock swipe changes the screen");
+}
+
+#[test]
+fn twofiveone_2048_responds_to_swipes() {
+    let mut r = Rig::new(720, 720);
+    r.run(60);
+    r.unlock();
+    r.sys.launch("2048", "", None);
+    r.run(60);
+    let a = r.checksum();
+    r.swipe(500.0, 400.0, 200.0, 400.0, 8);
+    r.run(30);
+    assert_ne!(a, r.checksum(), "board changed after swipe");
+}
+
+#[test]
+fn passport_and_phone_sizes() {
+    for (w, h) in [(1080, 2340), (720, 720), (1440, 1080)] {
+        let mut r = Rig::new(w, h);
+        r.run(60);
+        r.unlock();
+        r.sys.launch("settings", "", None);
+        r.run(60);
+        assert!(r.distinct_colors() > 10, "{}x{}", w, h);
+    }
+}

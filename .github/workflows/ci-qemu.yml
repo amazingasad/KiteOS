@@ -1,0 +1,64 @@
+# Role: boots the KiteOS kernel in QEMU (aarch64 virt), runs the scripted selftest, uploads the boot log and a framebuffer screenshot.
+name: ci-qemu
+on:
+  push:
+    branches: [main]
+    paths: ["kiteos/**", "rom/assets/**", "tools/qemu-*.sh", ".github/workflows/ci-qemu.yml"]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+            kiteos/kernel/target
+          key: qemu-${{ runner.os }}-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
+          restore-keys: qemu-${{ runner.os }}-
+      - name: Install QEMU + tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-arm imagemagick
+          qemu-system-aarch64 --version
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal -c llvm-tools -t aarch64-unknown-none
+          rustup default stable
+      - name: Build system image + kernel
+        run: |
+          mkdir -p build
+          cargo build --release -p romtool
+          target/release/romtool kfs --apps kiteos/apps --assets rom/assets --out build/system.kfs
+          cd kiteos/kernel
+          KITEOS_KFS="$GITHUB_WORKSPACE/build/system.kfs" cargo build --release
+          OBJCOPY="$(find "$(rustc --print sysroot)" -name llvm-objcopy | head -1)"
+          "$OBJCOPY" -O binary target/aarch64-unknown-none/release/kiteos-kernel "$GITHUB_WORKSPACE/build/kernel.img"
+      - name: Boot in QEMU and run selftest
+        run: tools/qemu-smoke.sh build/kernel.img qemu-out
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "## QEMU smoke test"
+            echo '```'; grep -E "KiteOS kernel|KITEOS|SELFTEST|display:|input:|net:|PANIC|EXCEPTION" qemu-out/boot.log | head -60; echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qemu-boot-log
+          path: |
+            qemu-out/boot.log
+            qemu-out/screen.png
+            qemu-out/screen.ppm
+          if-no-files-found: warn

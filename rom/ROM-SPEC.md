@@ -1,0 +1,42 @@
+# KiteOS ROM ZIP specification (format 1)
+
+Role: the contract between `romtool` (producer), the recovery installer, the Magisk module and KiteRunner (consumers).
+
+A KiteOS ROM is an ordinary ZIP (stored entries, reproducible timestamps) with this layout:
+
+```
+META-INF/com/google/android/update-binary   recovery installer (POSIX sh, TWRP convention)
+META-INF/com/google/android/updater-script  "#MAGISK" marker line (convention only)
+kiteos/rom.json                             manifest (below)
+kiteos/system.kfs                           the OS image: KFS1 filesystem (kernel-independent)
+kiteos/kernel.img                           raw AArch64 kernel (Linux-Image header) — full ROMs only
+kiteos/boot.img                             Android boot-image v0 container around kernel.img — full ROMs only
+kiteos/boot.cfg                             kernel command line used for boot.img
+kiteos/SHA256SUMS                           sha256sum -c compatible, paths relative to kiteos/
+```
+
+## rom.json
+
+| field | meaning |
+|---|---|
+| `name` | always `"KiteOS"` |
+| `kind` | `"full"` (kernel + system) or `"userland"` (system only; runs in KiteRunner) |
+| `version` | release version |
+| `arch` | `"aarch64"` |
+| `format` | `1` |
+| `system` | `{path,size,sha256,crc32}` of `kiteos/system.kfs` |
+| `kernel` / `bootimg` | `{path,size,sha256}` or `null` |
+| `min_runner` | minimum KiteRunner version |
+| `display` | `{width,height,layout}` — `720x720`, `passport` |
+
+## KFS1 (system.kfs)
+
+Flat, read-only, CRC-protected archive of `/apps/<id>/{manifest.json,main.ks}`, `/media/...` and `/system/...`.
+At runtime the VFS overlays a writable layer (settings, app data, screenshots) that the host persists:
+the kernel keeps it in RAM on QEMU, KiteRunner stores it per ROM and in snapshots.
+
+## Consumers
+
+* Recovery (`update-binary`): verifies `SHA256SUMS`, installs `system.kfs` to `/data/kiteos`, backs up and flashes `boot.img` (full ROMs).
+* Magisk module (`kiteos-magisk-<v>.zip`): stages `system.kfs`; flashing the boot image is a separate, explicit command.
+* KiteRunner: validates `rom.json`, recomputes the SHA-256 of `system.kfs`, parses KFS1, then boots the same `kite-core` OS in userspace.

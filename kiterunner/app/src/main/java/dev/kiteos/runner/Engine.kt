@@ -1,0 +1,434 @@
+// Role: the virtual device — engine thread driving the Rust OS at vsync, wiring display, audio, haptics, network, storage to Android.
+package dev.kiteos.runner
+
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Bitmap
+import android.graphics.Paint
+import android.graphics.Rect
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.BatteryManager
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Process
+import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.view.Choreographer
+import android.view.SurfaceHolder
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.Executors
+
+enum class RunState { OFF, BOOTING, RUNNING, PAUSED, ERROR }
+
+interface EngineSink {
+    fun onState(state: RunState, message: String)
+    fun onLog(text: String)
+    fun onUserData(bytes: ByteArray)
+    fun onSnapshot(bytes: ByteArray)
+    fun onExport(name: String, data: ByteArray)
+    fun onFps(fps: Int)
+}
+
+class Engine(private val ctx: Context, private val sink: EngineSink) {
+    companion object {
+        const val DISPLAY_W = 720
+        const val DISPLAY_H = 720
+        const val PHASE_DOWN = 0
+        const val PHASE_MOVE = 1
+        const val PHASE_UP = 2
+        const val PHASE_CANCEL = 3
+    }
+
+    private val thread = HandlerThread("kite-engine", Process.THREAD_PRIORITY_DISPLAY).also { it.start() }
+    private val h = Handler(thread.looper)
+    private val net = Executors.newFixedThreadPool(3)
+    private lateinit var choreographer: Choreographer
+
+    // --- engine-thread state
+    private var handle = 0L
+    private var rom: ByteArray? = null
+    private var lastStorage: ByteArray? = null
+    private var state = RunState.OFF
+    private var base = 0L
+    private var pausedAt = 0L
+    private var frameNo = 0L
+    private var presented = 0
+    private var fpsStamp = 0L
+    private var bitmap: Bitmap? = null
+    private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private var track: AudioTrack? = null
+    private val audioBuf = ShortArray(4096)
+    private var audioPos = 0
+    private var audioLen = 0
+    private var redraw = true
+    private var online = true
+
+    // --- surface (set from UI thread)
+    private val surfaceLock = Any()
+    private var holder: SurfaceHolder? = null
+
+    init {
+        h.post { choreographer = Choreographer.getInstance() }
+    }
+
+    // ============================================================ public API (any thread)
+
+    fun attach(sh: SurfaceHolder) {
+        synchronized(surfaceLock) { holder = sh }
+        h.post { redraw = true }
+    }
+
+    fun detach() {
+        synchronized(surfaceLock) { holder = null }
+    }
+
+    fun boot(romBytes: ByteArray, userData: ByteArray?) = h.post { bootInternal(romBytes, userData) }
+
+    fun pause() = h.post {
+        if (state == RunState.RUNNING) {
+            state = RunState.PAUSED
+            pausedAt = SystemClock.elapsedRealtime()
+            choreographer.removeFrameCallback(frameCb)
+            track?.pause()
+            flushUserData()
+            sink.onState(state, "Paused")
+        }
+    }
+
+    fun resume() = h.post {
+        if (state == RunState.PAUSED) {
+            base += SystemClock.elapsedRealtime() - pausedAt
+            state = RunState.RUNNING
+            track?.play()
+            redraw = true
+            choreographer.postFrameCallback(frameCb)
+            sink.onState(state, "Running")
+        }
+    }
+
+    /** Reboot keeping user data. */
+    fun reset() = h.post {
+        val r = rom ?: return@post
+        flushUserData()
+        bootInternal(r, lastStorage)
+    }
+
+    /** Reboot with a clean user-data partition. */
+    fun wipeAndReset() = h.post {
+        val r = rom ?: return@post
+        lastStorage = null
+        bootInternal(r, null)
+    }
+
+    fun shutdown() = h.post { stopInternal(RunState.OFF, "Powered off") }
+
+    fun snapshot() = h.post {
+        if (handle != 0L) {
+            NativeBridge.nativeFlush(handle)
+            NativeBridge.nativeStorage(handle)?.let { lastStorage = it }
+            lastStorage?.let { sink.onSnapshot(it) }
+        }
+    }
+
+    fun restore(userData: ByteArray) = h.post {
+        val r = rom ?: return@post
+        bootInternal(r, userData)
+    }
+
+    fun touch(id: Int, x: Float, y: Float, phase: Int) = h.post {
+        if (handle != 0L && state == RunState.RUNNING) NativeBridge.nativeTouch(handle, id, x, y, phase, nowMs())
+    }
+
+    fun key(kind: Int, value: Int, down: Boolean) = h.post {
+        if (handle != 0L && state == RunState.RUNNING) NativeBridge.nativeKey(handle, kind, value, down)
+    }
+
+    fun tapKey(kind: Int, value: Int) {
+        key(kind, value, true)
+        key(kind, value, false)
+    }
+
+    fun screenshot() = h.post { if (handle != 0L) NativeBridge.nativeScreenshot(handle) }
+    fun lock() = h.post { if (handle != 0L) NativeBridge.nativeLock(handle) }
+
+    fun destroy() {
+        h.post { stopInternal(RunState.OFF, "") }
+        h.postDelayed({ thread.quitSafely() }, 300)
+        net.shutdown()
+    }
+
+    // ============================================================ engine thread internals
+
+    private fun nowMs() = SystemClock.elapsedRealtime() - base
+
+    private fun bootInternal(romBytes: ByteArray, userData: ByteArray?) {
+        stopInternal(RunState.BOOTING, "Booting…")
+        rom = romBytes
+        lastStorage = userData
+        online = isOnline()
+        val hd = NativeBridge.nativeCreate(romBytes, DISPLAY_W, DISPLAY_H, userData, online)
+        if (hd == 0L) {
+            val e = String(NativeBridge.nativeLastError(), Charsets.UTF_8)
+            state = RunState.ERROR
+            sink.onState(state, "Boot failed: $e")
+            return
+        }
+        handle = hd
+        bitmap = Bitmap.createBitmap(DISPLAY_W, DISPLAY_H, Bitmap.Config.ARGB_8888)
+        base = SystemClock.elapsedRealtime()
+        frameNo = 0
+        presented = 0
+        fpsStamp = SystemClock.elapsedRealtime()
+        redraw = true
+        startAudio()
+        state = RunState.RUNNING
+        sink.onState(state, "Running")
+        sink.onLog("[runner] KiteOS booted on virtual device ${DISPLAY_W}x${DISPLAY_H}\n")
+        choreographer.postFrameCallback(frameCb)
+    }
+
+    private fun stopInternal(next: RunState, msg: String) {
+        if (::choreographer.isInitialized) choreographer.removeFrameCallback(frameCb)
+        if (handle != 0L) {
+            NativeBridge.nativeFlush(handle)
+            NativeBridge.nativeStorage(handle)?.let {
+                lastStorage = it
+                sink.onUserData(it)
+            }
+            NativeBridge.nativeDestroy(handle)
+            handle = 0L
+        }
+        track?.let {
+            try {
+                it.stop()
+                it.release()
+            } catch (_: Exception) {
+            }
+        }
+        track = null
+        audioPos = 0
+        audioLen = 0
+        bitmap?.recycle()
+        bitmap = null
+        state = next
+        if (msg.isNotEmpty() || next == RunState.OFF) sink.onState(next, msg)
+    }
+
+    private fun flushUserData() {
+        if (handle == 0L) return
+        NativeBridge.nativeFlush(handle)
+        NativeBridge.nativeStorage(handle)?.let {
+            lastStorage = it
+            sink.onUserData(it)
+        }
+    }
+
+    private val frameCb = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            if (handle == 0L || state != RunState.RUNNING) return
+            frameNo++
+            val shown = NativeBridge.nativeStep(handle, nowMs()) != 0
+            if (shown || redraw) {
+                drawFrame()
+                redraw = false
+                if (shown) presented++
+            }
+            pumpAudio()
+            if (frameNo % 2L == 0L) pumpHttp()
+            if (frameNo % 6L == 0L) pumpLogsAndEvents()
+            if (frameNo % 45L == 0L) pumpUserData()
+            if (frameNo % 300L == 0L) pumpEnvironment()
+            val t = SystemClock.elapsedRealtime()
+            if (t - fpsStamp >= 1000) {
+                sink.onFps(presented)
+                presented = 0
+                fpsStamp = t
+            }
+            if (state == RunState.RUNNING && handle != 0L) choreographer.postFrameCallback(this)
+        }
+    }
+
+    private fun drawFrame() {
+        val bmp = bitmap ?: return
+        if (NativeBridge.nativeRender(handle, bmp) != 0) return
+        val sh = synchronized(surfaceLock) { holder } ?: return
+        val c = try {
+            sh.lockCanvas()
+        } catch (_: Exception) {
+            null
+        } ?: return
+        try {
+            c.drawBitmap(bmp, null, Rect(0, 0, c.width, c.height), paint)
+        } finally {
+            sh.unlockCanvasAndPost(c)
+        }
+    }
+
+    // ---- audio
+    private fun startAudio() {
+        try {
+            val attrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()
+            val fmt = AudioFormat.Builder().setSampleRate(48000).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build()
+            val min = AudioTrack.getMinBufferSize(48000, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)
+            val t = AudioTrack.Builder()
+                .setAudioAttributes(attrs)
+                .setAudioFormat(fmt)
+                .setBufferSizeInBytes(maxOf(min * 2, 16384))
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+                .build()
+            t.play()
+            track = t
+        } catch (e: Exception) {
+            sink.onLog("[runner] audio unavailable: ${e.message}\n")
+        }
+    }
+
+    private fun pumpAudio() {
+        val t = track ?: return
+        repeat(4) {
+            if (audioPos >= audioLen) {
+                audioLen = NativeBridge.nativeAudioRead(handle, audioBuf, 2048) * 2
+                audioPos = 0
+                if (audioLen == 0) return
+            }
+            val n = t.write(audioBuf, audioPos, audioLen - audioPos, AudioTrack.WRITE_NON_BLOCKING)
+            if (n <= 0) return
+            audioPos += n
+        }
+    }
+
+    // ---- host-assisted network
+    private fun pumpHttp() {
+        val me = handle
+        while (true) {
+            val req = NativeBridge.nativeHttpNext(me) ?: return
+            val s = String(req, Charsets.UTF_8)
+            val nl = s.indexOf('\n')
+            if (nl < 0) continue
+            val id = s.substring(0, nl).toIntOrNull() ?: continue
+            val url = s.substring(nl + 1)
+            net.execute {
+                val r = fetch(url)
+                h.post {
+                    if (handle == me && me != 0L) {
+                        if (r.first != null) NativeBridge.nativeHttpDone(me, id, r.first, true)
+                        else NativeBridge.nativeHttpDone(me, id, (r.second ?: "network error").toByteArray(), false)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun fetch(start: String): Pair<ByteArray?, String?> {
+        var url = start
+        try {
+            for (hop in 0..6) {
+                val c = URL(url).openConnection() as HttpURLConnection
+                c.instanceFollowRedirects = false
+                c.connectTimeout = 10_000
+                c.readTimeout = 15_000
+                c.setRequestProperty("User-Agent", "KiteOS/1.0 (KiteRunner)")
+                c.setRequestProperty("Accept", "*/*")
+                val code = c.responseCode
+                if (code in 300..399) {
+                    val loc = c.getHeaderField("Location") ?: return Pair(null, "redirect without Location")
+                    url = URL(URL(url), loc).toString()
+                    c.disconnect()
+                    continue
+                }
+                val stream = if (code >= 400) c.errorStream else c.inputStream
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(16384)
+                stream?.use { s ->
+                    while (true) {
+                        val n = s.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                        if (out.size() > 8 * 1024 * 1024) break
+                    }
+                }
+                c.disconnect()
+                return Pair(out.toByteArray(), null)
+            }
+            return Pair(null, "too many redirects")
+        } catch (e: Exception) {
+            return Pair(null, e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    // ---- logs, haptics, power, screenshots
+    private fun pumpLogsAndEvents() {
+        NativeBridge.nativeTakeLog(handle)?.let { sink.onLog(String(it, Charsets.UTF_8)) }
+        val v = NativeBridge.nativeTakeVibrations(handle)
+        if (v > 0) vibrate()
+        when (NativeBridge.nativeTakePower(handle)) {
+            1 -> {
+                stopInternal(RunState.OFF, "KiteOS powered off")
+                return
+            }
+            2 -> {
+                val r = rom
+                if (r != null) {
+                    flushUserData()
+                    bootInternal(r, lastStorage)
+                }
+                return
+            }
+        }
+        while (true) {
+            val e = NativeBridge.nativeTakeExport(handle) ?: break
+            val z = e.indexOf(0)
+            if (z < 0) continue
+            sink.onExport(String(e, 0, z, Charsets.UTF_8), e.copyOfRange(z + 1, e.size))
+        }
+    }
+
+    private fun pumpUserData() {
+        NativeBridge.nativeStorage(handle)?.let {
+            lastStorage = it
+            sink.onUserData(it)
+        }
+    }
+
+    private fun pumpEnvironment() {
+        val bi: Intent? = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        if (bi != null) {
+            val level = bi.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+            val scale = bi.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+            val st = bi.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+            val charging = st == BatteryManager.BATTERY_STATUS_CHARGING || st == BatteryManager.BATTERY_STATUS_FULL
+            if (level >= 0) NativeBridge.nativeSetBattery(handle, level * 100 / maxOf(scale, 1), charging)
+        }
+        val on = isOnline()
+        if (on != online) {
+            online = on
+            NativeBridge.nativeSetOnline(handle, on)
+        }
+    }
+
+    private fun isOnline(): Boolean {
+        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val n = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(n) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun vibrate() {
+        try {
+            val vib = ctx.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+            if (Build.VERSION.SDK_INT >= 26) vib.vibrate(VibrationEffect.createOneShot(18, VibrationEffect.DEFAULT_AMPLITUDE))
+            else vib.vibrate(18)
+        } catch (_: Exception) {
+        }
+    }
+}

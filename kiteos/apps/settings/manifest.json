@@ -1,0 +1,1 @@
+{"id":"settings","name":"Settings","icon":"gear","color":"#6C7BFF","entry":"main.ks","version":"1.0","description":"System settings: display, sound, network, security, apps, about.","permissions":["settings","power","fs"]}

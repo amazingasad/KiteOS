@@ -1,0 +1,11 @@
+[package]
+name = "kiterunner-native"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "kiteos_native"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+kite-core = { path = "../core" }

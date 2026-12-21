@@ -1,0 +1,11 @@
+target/
+build/
+dist/
+kiterunner/.gradle/
+kiterunner/app/build/
+kiterunner/app/.cxx/
+kiterunner/app/src/main/jniLibs/
+*.jks
+*.keystore
+local.properties
+graphify-out/

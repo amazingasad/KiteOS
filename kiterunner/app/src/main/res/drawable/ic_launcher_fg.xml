@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Role: launcher icon foreground — the KiteOS kite (soft geometry diamond). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#FFF2A33A" android:pathData="M54,22 L80,54 L54,86 L28,54 Z" />
+    <path android:fillColor="#FF1B1C2E" android:pathData="M54,34 L68,54 L54,74 L40,54 Z" />
+</vector>
