@@ -4,6 +4,7 @@ project(kitejni C)
 
 add_library(kiteos_native SHARED IMPORTED)
 set_target_properties(kiteos_native PROPERTIES
+    IMPORTED_SONAME libkiteos_native.so
     IMPORTED_LOCATION ${CMAKE_CURRENT_SOURCE_DIR}/../jniLibs/${ANDROID_ABI}/libkiteos_native.so)
 
 add_library(kitejni SHARED kitejni.c)

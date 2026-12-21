@@ -64,7 +64,7 @@ data class RomInfo(
                         raw = raw,
                     )
                 }
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 RomInfo(false, error = "unreadable ROM summary: ${e.message}", raw = raw)
             }
         }

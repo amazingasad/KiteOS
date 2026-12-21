@@ -37,7 +37,7 @@ class RomStore(private val ctx: Context) {
         val name = displayName(uri) ?: "rom.zip"
         val bytes = ctx.contentResolver.openInputStream(uri)?.use { readLimited(it) } ?: error("cannot open the selected file")
         importBytes(bytes, name)
-    } catch (e: Exception) {
+    } catch (e: Throwable) {
         Result.failure(e)
     }
 
@@ -46,7 +46,7 @@ class RomStore(private val ctx: Context) {
         val f = File(path)
         val bytes = if (f.canRead()) f.inputStream().use { readLimited(it) } else RootShell.readFile(path) ?: error("cannot read $path (no root grant?)")
         importBytes(bytes, f.name)
-    } catch (e: Exception) {
+    } catch (e: Throwable) {
         Result.failure(e)
     }
 
