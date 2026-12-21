@@ -16,7 +16,8 @@ Everything builds on GitHub Actions — no local tooling needed.
 
 ## Build status
 Version: see [`VERSION`](VERSION) · history: [`docs/CHANGELOG.md`](docs/CHANGELOG.md).
-Actions: `ci-kiteos` (ROM), `ci-kiterunner` (APKs), `ci-qemu` (kernel smoke test), `ci-release` (tag → release).
+Releases: every push to `main` refreshes the [`latest` pre-release](../../releases) (ROM ZIPs, Magisk module, APKs); a `v*` tag makes a versioned release.
+Workflows: `ci-kiteos` (ROM), `ci-kiterunner` (APKs), `ci-qemu` (kernel smoke test), `ci-release` (publishes; reuses the other three).
 
 ## Quick start
 ```bash

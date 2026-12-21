@@ -1,9 +1,6 @@
 # Role: builds KiteRunner debug + signed release APKs on ubuntu-latest using only Android command-line tools and the Gradle wrapper.
 name: ci-kiterunner
 on:
-  push:
-    branches: [main]
-    paths: ["kiterunner/**", "kiteos/core/**", "kiteos/runner-lib/**", "kiteos/romtool/**", "kiteos/apps/**", ".github/workflows/ci-kiterunner.yml"]
   pull_request:
   workflow_dispatch:
     inputs:

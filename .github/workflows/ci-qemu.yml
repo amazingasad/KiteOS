@@ -1,9 +1,6 @@
 # Role: boots the KiteOS kernel in QEMU (aarch64 virt), runs the scripted selftest, uploads the boot log and a framebuffer screenshot.
 name: ci-qemu
 on:
-  push:
-    branches: [main]
-    paths: ["kiteos/**", "rom/assets/**", "tools/qemu-*.sh", ".github/workflows/ci-qemu.yml"]
   pull_request:
   workflow_dispatch:
   workflow_call:

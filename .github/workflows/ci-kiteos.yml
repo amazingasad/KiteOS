@@ -1,9 +1,6 @@
 # Role: builds + tests KiteOS (core, apps, aarch64 kernel), packages the flashable ROM ZIP, userland ZIP and Magisk module.
 name: ci-kiteos
 on:
-  push:
-    branches: [main]
-    paths: ["kiteos/**", "rom/**", "tools/**", "Cargo.*", "VERSION", ".github/workflows/ci-kiteos.yml"]
   pull_request:
   workflow_dispatch:
     inputs:

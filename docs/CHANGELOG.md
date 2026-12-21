@@ -3,6 +3,7 @@
 Update this file and the README (feature list, screenshots, limitations) with every OS change.
 
 ## Unreleased
+- Releases: ci-release now publishes ROM ZIPs, Magisk module and APKs to GitHub Releases on every push to main (rolling `latest`) and on `v*` tags.
 - CI fixes: KiteRunner Compose layout compile error (BoxWithConstraints scope); QEMU selftest made lighter and given a longer timeout (TCG is slow). First CI run showed the kernel boots in QEMU (ramfb, virtio-input, virtio-net, shell up).
 
 ## 1.0.0
