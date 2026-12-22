@@ -409,3 +409,40 @@ fn vfs_tree_operations() {
     s.vfs.remove_tree("/home/c");
     assert!(!s.vfs.is_dir("/home/c"));
 }
+
+#[test]
+fn music_app_plays_in_background_and_restores() {
+    let mut r = Rig::new(1080, 2400);
+    r.sys.set_density(2.75);
+    r.run(40);
+    r.unlock();
+    // 3 s, 8 kHz, 16-bit mono sine WAV written into the user's Music folder
+    let n = 24000u32;
+    let mut wav = Vec::new();
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + n * 2).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&[1, 0, 1, 0]);
+    wav.extend_from_slice(&8000u32.to_le_bytes());
+    wav.extend_from_slice(&16000u32.to_le_bytes());
+    wav.extend_from_slice(&[2, 0, 16, 0]);
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&(n * 2).to_le_bytes());
+    for i in 0..n {
+        let v = ((i as f32 * 0.35).sin() * 8000.0) as i16;
+        wav.extend_from_slice(&v.to_le_bytes());
+    }
+    let track = "/home/Music/test_tone.wav".to_string();
+    r.sys.sys.borrow_mut().vfs.write(&track, &wav).unwrap();
+    r.sys.launch("music", &format!("{{\"play\":\"{}\"}}", track), None);
+    r.run(120);
+    r.png("app_music.png");
+    assert!(r.sys.sys.borrow().mixer.active(), "audio voice is playing");
+    // go home: playback continues (background permission)
+    r.swipe(540.0, 2380.0, 540.0, 800.0, 12);
+    r.run(60);
+    assert!(r.sys.sys.borrow().mixer.active(), "still playing in background");
+    let logs = r.logs().join("\n");
+    assert!(!logs.contains("Error"), "{}", logs);
+}

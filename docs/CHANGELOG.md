@@ -9,6 +9,10 @@ Update this file and the README (feature list, screenshots, limitations) with ev
 - New OS APIs: `kite.fs.mkdir/removeAll/copy/move/stat/walk/usage/peek`, `kite.pkg.inspect/install/uninstall` (needs the `install` permission), `kite.system.apps()` now reports `system`, `icon`, `color`. Installed apps live in `/data/.apps/<id>/`. `.kapp` = ZIP of `manifest.json` + entry + assets; the ROM carries sample packages in `/store/pkg/`.
 - 25 new vector icons (folder, file, trash, download, edit, copy, move, bag, calc, clock, save, list, shuffle, repeat, more, bookmark, tabs, share, shield, ...).
 - KiteRunner: no more Passport frame. The OS runs edge-to-edge at the phone's native pixel size (or a 75 % / 50 % render scale, or fixed profiles: Phone HD+/FHD+, Compact, Tablet, Square), immersive system bars, cutout insets passed to the OS, hardware keyboard bridge, FPS overlay, rotate; controls live behind a small handle in the bottom safe area.
+- New app: **Music** (scans /home/Music and /media/music, queue, playlists, shuffle/repeat, seek, volume, now-playing + mini player, playback continues in the background, state restored on relaunch). Apps get an `onDestroy` hook.
+- Gallery: opens photos handed over by other apps, delete with confirmation, Save to Files for read-only system photos.
+- Settings: display size stepper, Storage page, Browser data page (history/cookies/site data/permissions), Store catalog URL page; About shows version and density.
+- Version bumped to 2.1.0 (`VERSION`, `OS_VERSION`, Gradle `kiteVersion`).
 - Fix: KiteRunner now accepts re-compressed (DEFLATE) ROM ZIPs and ZIPs that wrap the ROM ZIP (the GitHub Actions artifact download), instead of "only stored entries are supported".
 - Fix: KiteRunner crashed when picking a ROM because libkitejni.so depended on a build-machine path; the engine now has a proper SONAME. Import errors are shown instead of crashing.
 - Releases: ci-release now publishes ROM ZIPs, Magisk module and APKs to GitHub Releases on every push to main (rolling `latest`) and on `v*` tags.

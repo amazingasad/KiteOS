@@ -1598,7 +1598,7 @@ impl App {
             let sy = sys.clone();
             def!(so, "info", move |_, _, _| {
                 let s = sy.borrow();
-                Ok(Value::obj_from(vec![("os", Value::str("KiteOS")), ("version", Value::str("1.0.0")), ("hal", Value::string(s.hal_name.clone())), ("width", num(s.size.0 as f64)), ("height", num(s.size.1 as f64)), ("running", num(s.running.len() as f64))]))
+                Ok(Value::obj_from(vec![("os", Value::str("KiteOS")), ("version", Value::str(crate::OS_VERSION)), ("hal", Value::string(s.hal_name.clone())), ("width", num(s.size.0 as f64)), ("height", num(s.size.1 as f64)), ("running", num(s.running.len() as f64))]))
             });
             let sy = sys.clone();
             def!(so, "apps", move |_, _, _| {

@@ -1,5 +1,6 @@
-// Gallery: albums (sub-folders of /media/photos), thumbnail grid, pinch-zoom/pan viewer, EXIF panel.
-var ROOT = '/media/photos';
+// Gallery: albums from /home/Pictures and /media/photos, thumbnail grid, pinch-zoom/pan viewer, EXIF panel, delete, save to Files.
+var ROOTS = [['/home/Pictures', 'Pictures'], ['/media/photos', 'Photos']];
+var confirmDel = false;
 var albums = [];     // {name, files:[{path,name}]}
 var albumIdx = 0;
 var view = 'grid';
@@ -15,24 +16,59 @@ function isImg(n) { var l = n.toLowerCase(); return l.endsWith('.jpg') || l.ends
 function scan() {
   albums = [];
   var all = [];
-  var top = kite.fs.list(ROOT);
-  var loose = [];
-  for (var i = 0; i < top.length; i++) {
-    var n = top[i];
-    if (n.endsWith('/')) {
-      var name = n.substring(0, n.length - 1);
-      var files = [];
-      var l = kite.fs.list(ROOT + '/' + name);
-      for (var j = 0; j < l.length; j++) if (isImg(l[j])) files.push({ path: ROOT + '/' + name + '/' + l[j], name: l[j] });
-      if (files.length) { albums.push({ name: name, files: files }); all = all.concat(files); }
-    } else if (isImg(n)) loose.push({ path: ROOT + '/' + n, name: n });
+  for (var r = 0; r < ROOTS.length; r++) {
+    var ROOT = ROOTS[r][0];
+    var top = kite.fs.list(ROOT);
+    var loose = [];
+    for (var i = 0; i < top.length; i++) {
+      var n = top[i];
+      if (n.endsWith('/')) {
+        var name = n.substring(0, n.length - 1);
+        var files = [];
+        var l = kite.fs.list(ROOT + '/' + name);
+        for (var j = 0; j < l.length; j++) if (isImg(l[j])) files.push({ path: ROOT + '/' + name + '/' + l[j], name: l[j] });
+        if (files.length) { albums.push({ name: name, files: files }); all = all.concat(files); }
+      } else if (isImg(n)) loose.push({ path: ROOT + '/' + n, name: n });
+    }
+    if (loose.length) { albums.push({ name: ROOTS[r][1], files: loose }); all = all.concat(loose); }
   }
-  if (loose.length) { albums.push({ name: 'Photos', files: loose }); all = all.concat(loose); }
   albums.unshift({ name: 'All photos', files: all });
   if (albumIdx >= albums.length) albumIdx = 0;
 }
 
-function onStart() { scan(); }
+function onStart(a) { kite.fs.mkdir('/home/Pictures'); scan(); if (a && a.open) openPath(a.open); }
+function onNewArgs(a) { if (a && a.open) { scan(); openPath(a.open); kite.invalidate(); } }
+function openPath(p) {
+  albumIdx = 0;
+  var fl = files();
+  for (var i = 0; i < fl.length; i++) if (fl[i].path == p) { openViewer(i); return; }
+  // not in an album (e.g. a download): show it on its own
+  albums[0].files.unshift({ path: p, name: p.substring(p.lastIndexOf('/') + 1) });
+  openViewer(0);
+}
+function canDelete(p) { return p.indexOf('/home/') == 0; }
+function doDelete() {
+  var f = files()[cur];
+  kite.fs.remove(f.path);
+  delete infoCache[f.path];
+  confirmDel = false;
+  scan();
+  var n = files().length;
+  if (n == 0) view = 'grid'; else cur = Math.min(cur, n - 1);
+  resetZoom();
+  kite.toast('Photo deleted');
+  kite.invalidate();
+}
+function saveToFiles() {
+  var f = files()[cur];
+  kite.fs.mkdir('/home/Pictures/Saved');
+  var dst = '/home/Pictures/Saved/' + f.name, k = 2;
+  while (kite.fs.exists(dst)) { dst = '/home/Pictures/Saved/' + k + '_' + f.name; k++; }
+  var r = kite.fs.copy(f.path, dst);
+  kite.toast(r.ok ? 'Saved to Pictures/Saved' : r.error);
+  if (r.ok) scan();
+  kite.invalidate();
+}
 function onResume() { scan(); kite.invalidate(); }
 function files() { return albums.length ? albums[albumIdx].files : []; }
 
@@ -44,6 +80,7 @@ function info(path) {
 function openViewer(i) { cur = i; view = 'viewer'; resetZoom(); showInfo = false; showBars = true; kite.invalidate(); }
 function resetZoom() { zoom = 1; ox = 0; oy = 0; }
 function onBack() {
+  if (confirmDel) { confirmDel = false; kite.invalidate(); return true; }
   if (showInfo) { showInfo = false; kite.invalidate(); return true; }
   if (view == 'viewer') { view = 'grid'; kite.invalidate(); return true; }
   return false;
@@ -85,7 +122,7 @@ function gridView() {
   return { type: 'column', children: [
     { type: 'row', align: 'center', padding: [10, 12, 4, 12], children: [{ type: 'text', text: 'Gallery', size: 22, bold: true, flex: 1 }, { type: 'text', text: fl.length + ' photos', size: 11, color: 'subtext' }] },
     { type: 'scroll', dir: 'h', id: 'albums', h: 44, padding: [4, 12], gap: 6, children: chips },
-    fl.length == 0 ? { type: 'text', text: 'No photos found in /media/photos', color: 'subtext', padding: 16 } :
+    fl.length == 0 ? { type: 'text', text: 'No photos yet. Put images in /home/Pictures.', color: 'subtext', padding: 16 } :
     { type: 'scroll', id: 'grid-' + albumIdx, flex: 1, padding: [6, 12, 12, 12], gap: 6, children: rows }
   ] };
 }
@@ -168,10 +205,11 @@ function viewerView() {
       ] },
       { type: 'spacer', flex: 1 },
       { type: 'row', justify: 'center', gap: 8, padding: 8, bg: '#05060FAA', children: [
-        { type: 'button', text: 'Prev', onTap: function () { step(-1); } },
+        { type: 'button', text: '<', onTap: function () { step(-1); } },
         { type: 'button', text: 'Fit', onTap: function () { resetZoom(); kite.invalidate(); } },
         { type: 'button', text: '2x', onTap: function () { zoom = 2; ox = 0; oy = 0; kite.invalidate(); } },
-        { type: 'button', text: 'Next', onTap: function () { step(1); } }
+        canDelete(f.path) ? { type: 'button', text: 'Delete', onTap: function () { confirmDel = true; kite.invalidate(); } } : { type: 'button', text: 'Save', onTap: saveToFiles },
+        { type: 'button', text: '>', onTap: function () { step(1); } }
       ] }
     ] });
   }
@@ -181,6 +219,11 @@ function viewerView() {
     for (var i = 0; i < rows.length; i++) lines.push({ type: 'row', gap: 8, children: [{ type: 'text', text: rows[i][0], size: 11, color: 'subtext', w: 90 }, { type: 'text', text: rows[i][1], size: 11, flex: 1 }] });
     layers.push({ type: 'column', justify: 'end', padding: 12, children: [{ type: 'card', padding: 12, gap: 4, children: [{ type: 'text', text: 'Details', bold: true, size: 14 }].concat(lines) }] });
   }
+  if (confirmDel) layers.push({ type: 'column', justify: 'center', padding: 24, bg: '#000000AA', children: [{ type: 'card', padding: 16, gap: 10, children: [
+    { type: 'text', text: 'Delete this photo?', bold: true, size: 16 },
+    { type: 'text', text: f.name, size: 12, color: 'subtext' },
+    { type: 'row', gap: 8, justify: 'end', children: [{ type: 'button', text: 'Cancel', onTap: function () { confirmDel = false; kite.invalidate(); } }, { type: 'button', variant: 'primary', text: 'Delete', onTap: doDelete }] }
+  ] }] });
   return { type: 'stack', children: layers };
 }
 

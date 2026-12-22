@@ -1,1 +1,1 @@
-{"id":"gallery","name":"Gallery","icon":"image","color":"#FF6B9A","entry":"main.ks","version":"1.0","description":"Photos with albums, pinch-zoom, pan and EXIF.","permissions":["fs"]}
+{"id":"gallery","name":"Gallery","icon":"image","color":"#FF6B9A","entry":"main.ks","version":"2.1.0","description":"Photos with albums, pinch-zoom, EXIF, delete and save to Files.","permissions":["fs"]}

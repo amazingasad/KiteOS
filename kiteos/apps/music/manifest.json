@@ -1,0 +1,1 @@
+{"id":"music","name":"Music","icon":"music","color":"#B06BFF","entry":"main.ks","version":"2.1.0","description":"Music player with library, queue, playlists and background playback.","permissions":["fs","audio","media","background"]}

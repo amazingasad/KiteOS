@@ -394,7 +394,8 @@ impl System {
         if i >= self.apps.len() {
             return;
         }
-        let r = self.apps.remove(i);
+        let mut r = self.apps.remove(i);
+        r.app.hook("onDestroy", &[]);
         self.hal.log(&format!("stopped {}", r.app.man.id));
         self.fg = match self.fg {
             Some(f) if f == i => None,

@@ -4,6 +4,7 @@
 #![cfg_attr(not(test), no_std)]
 extern crate alloc;
 
+pub const OS_VERSION: &str = "2.1.0";
 pub mod anim;
 pub mod chess;
 pub mod font;

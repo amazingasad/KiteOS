@@ -97,7 +97,7 @@ fn build_kfs(apps: &str, assets_dir: &str, store_dir: &str) -> Result<Vec<u8>, S
         b.add(&path, data);
         n += 1;
     }
-    b.add("/system/version", b"KiteOS 1.0.0\n".to_vec());
+    b.add("/system/version", format!("KiteOS {}\n", kite_core::OS_VERSION).into_bytes());
     b.add("/system/hosts", b"# static hosts\n".to_vec());
     eprintln!("kfs: {} files", n + 2);
     Ok(b.build())

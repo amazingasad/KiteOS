@@ -7,7 +7,7 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val kiteVersion: String = (findProperty("kiteVersion") as String?) ?: "1.0.0"
+val kiteVersion: String = (findProperty("kiteVersion") as String?) ?: "2.1.0"
 val kiteVersionCode: Int = ((findProperty("kiteVersionCode") as String?) ?: "1").toInt()
 
 android {
