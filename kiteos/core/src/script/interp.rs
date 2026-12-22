@@ -69,7 +69,10 @@ pub struct Interp {
     pub logs: Vec<String>,
     pub now_ms: u64,
     pub rng: Rng,
-    depth: u32,
+    pub(crate) depth: u32,
+    pub(crate) micro: alloc::collections::VecDeque<super::promise::Micro>,
+    pub(crate) in_micro: bool,
+    pub(crate) await_vals: BTreeMap<usize, Value>,
 }
 
 impl Interp {
@@ -83,8 +86,12 @@ impl Interp {
             now_ms: 0,
             rng: Rng::new(0x1234_5678_9abc_def1),
             depth: 0,
+            micro: alloc::collections::VecDeque::new(),
+            in_micro: false,
+            await_vals: BTreeMap::new(),
         };
         builtins::install(&mut it);
+        super::promise::install(&mut it);
         it
     }
 
@@ -112,11 +119,20 @@ impl Interp {
         let env = self.globals.clone();
         self.hoist(&prog, &env);
         // Keep the AST alive for closures: closures hold Rc<FuncDef>, statements need not persist.
+        // depth is raised while the program runs so microtasks only drain once it has finished.
+        self.depth += 1;
         for s in prog.iter() {
             match self.exec(s, &env) {
                 Ok(_) => {}
-                Err(v) => return Err(format!("{}: {}", v.get("name").to_str(), v.get("message").to_str())),
+                Err(v) => {
+                    self.depth -= 1;
+                    return Err(format!("{}: {}", v.get("name").to_str(), v.get("message").to_str()));
+                }
             }
+        }
+        self.depth -= 1;
+        if !self.micro.is_empty() {
+            self.run_microtasks();
         }
         Ok(())
     }
@@ -137,6 +153,14 @@ impl Interp {
     }
 
     pub fn call(&mut self, f: &Value, this: &Value, args: &[Value]) -> Res {
+        let r = self.call_inner(f, this, args);
+        if self.depth == 0 && !self.in_micro && !self.micro.is_empty() {
+            self.run_microtasks();
+        }
+        r
+    }
+
+    fn call_inner(&mut self, f: &Value, this: &Value, args: &[Value]) -> Res {
         match f {
             Value::Native(n) => {
                 let n = n.clone();
@@ -173,6 +197,9 @@ impl Interp {
             };
             env.declare(name, v, false);
         }
+        if c.def.is_async {
+            return Ok(self.start_async(c, env));
+        }
         self.depth += 1;
         let r = match &c.def.body {
             FuncBody::Expr(e) => self.eval(e, &env),
@@ -199,7 +226,7 @@ impl Interp {
         r
     }
 
-    fn hoist(&mut self, stmts: &[Stmt], env: &Rc<Env>) {
+    pub(crate) fn hoist(&mut self, stmts: &[Stmt], env: &Rc<Env>) {
         for s in stmts {
             if let Stmt::Func(def) = s {
                 if let Some(n) = &def.name {
@@ -232,7 +259,7 @@ impl Interp {
         Ok(Flow::Normal)
     }
 
-    fn exec(&mut self, s: &Stmt, env: &Rc<Env>) -> Result<Flow, Value> {
+    pub(crate) fn exec(&mut self, s: &Stmt, env: &Rc<Env>) -> Result<Flow, Value> {
         self.tick()?;
         match s {
             Stmt::Expr(e) => {
@@ -480,6 +507,13 @@ impl Interp {
             }
             Expr::Func(def) => Ok(Value::Func(Rc::new(Closure { def: def.clone(), env: env.clone() }))),
             Expr::Spread(_) => self.throw("SyntaxError", "unexpected spread"),
+            Expr::Await(n) => match self.await_vals.get(&(e as *const Expr as usize)) {
+                Some(v) => Ok(v.clone()),
+                None => {
+                    let _ = n;
+                    self.throw("SyntaxError", "await is not supported at this position")
+                }
+            },
             Expr::Typeof(inner) => {
                 if let Expr::Ident(n) = &**inner {
                     return Ok(Value::str(env.lookup(n).map(|v| v.type_of()).unwrap_or("undefined")));
@@ -784,6 +818,11 @@ impl Interp {
                 let found = o.borrow().get(name).cloned();
                 if let Some(v) = found {
                     return Ok(v);
+                }
+                if o.borrow().contains_key("__p") {
+                    if let Some(m) = self.promise_method(name) {
+                        return Ok(m);
+                    }
                 }
                 let g = o.borrow().get("__get").cloned();
                 if let Some(g) = g {

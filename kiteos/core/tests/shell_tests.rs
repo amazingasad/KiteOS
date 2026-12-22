@@ -446,3 +446,20 @@ fn music_app_plays_in_background_and_restores() {
     let logs = r.logs().join("\n");
     assert!(!logs.contains("Error"), "{}", logs);
 }
+
+#[test]
+fn browser_v2_renders_and_runs_page_js() {
+    let mut r = Rig::new(1080, 2400);
+    r.sys.set_density(2.75);
+    r.run(60);
+    r.unlock();
+    r.sys.launch("browser", "{\"url\":\"kite:///apps/browser/demo.html\"}", None);
+    r.run(120);
+    assert!(r.distinct_colors() > 10);
+    r.png("app_browser_demo.png");
+    r.sys.launch("browser", "{\"url\":\"kite:///apps/browser/home.html\"}", None);
+    r.run(120);
+    r.png("app_browser_home.png");
+    let logs = r.logs().join("\n");
+    assert!(!logs.contains("App error") && !logs.contains("Error"), "{}", logs);
+}

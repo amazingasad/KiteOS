@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html><head><title>Engine demo</title>
+<style>
+:root { --bg:#F4F5FF; --card:#FFFFFF; --ink:#161836; --accent:#5E6AD2; --ok:#30A46C; --gap:10px; }
+body { margin:0; padding:16px; background:var(--bg); color:var(--ink); font-family:sans-serif; }
+h1 { font-size:22px; margin:0 0 10px 0; color:var(--accent); }
+.grid { display:grid; grid-template-columns:repeat(3, 1fr); gap:var(--gap); }
+.cell { background:var(--card); border-radius:12px; padding:10px; font-size:13px; }
+.wide { grid-column:1 / -1; }
+.row { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
+.chip { background:var(--accent); color:#FFFFFF; border-radius:14px; padding:6px 12px; font-size:12px; }
+#out div { margin:3px 0; color:var(--ok); font-size:13px; }
+button { padding:8px 14px; border-radius:10px; background:var(--accent); color:#FFFFFF; margin-top:10px; }
+</style></head>
+<body>
+<h1>Engine demo</h1>
+<div class="grid">
+  <div class="cell">CSS Grid</div><div class="cell">Variables</div><div class="cell">Flexbox</div>
+  <div class="cell wide">This wide cell spans the whole row (grid-column: 1 / -1).</div>
+</div>
+<div class="row"><span class="chip">flex-wrap</span><span class="chip">fetch</span><span class="chip">async/await</span><span class="chip">localStorage</span><span class="chip">cookies</span></div>
+<button id="run">Run JavaScript checks</button>
+<div id="out"></div>
+<script>
+function log(s) { var d = document.createElement('div'); d.textContent = s; document.getElementById('out').appendChild(d); }
+async function run() {
+  var visits = parseInt(localStorage.getItem('visits') || '0') + 1;
+  localStorage.setItem('visits', String(visits));
+  log('localStorage visits: ' + visits);
+  sessionStorage.setItem('tmp', 'ok');
+  log('sessionStorage: ' + sessionStorage.getItem('tmp'));
+  var r = await fetch('data.json');
+  var j = await r.json();
+  log('fetch: ' + r.status + ' ' + j.name + ' [' + j.features.join(', ') + ']');
+  var all = await Promise.all([1, 2, 3].map(async function (n) { return n * n; }));
+  log('Promise.all: ' + all.join(','));
+  document.cookie = 'demo=1';
+  log('cookie: ' + document.cookie);
+}
+document.getElementById('run').addEventListener('click', function () { run().catch(function (e) { log('error: ' + e.message); }); });
+</script></body></html>

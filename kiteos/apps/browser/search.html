@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html><head><title>Search</title>
+<style>
+:root { --bg:#F4F5FF; --ink:#161836; --accent:#3E63DD; --muted:#5C618F; }
+body { margin:0; padding:20px 16px; background:var(--bg); color:var(--ink); font-family:sans-serif; }
+h1 { font-size:22px; margin:0 0 6px 0; }
+p { color:var(--muted); line-height:1.4; }
+.g { display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:10px; margin-top:12px; }
+.c { background:#FFFFFF; border-radius:14px; padding:12px; }
+a { color:var(--accent); }
+</style></head>
+<body>
+<h1 id="t">Search</h1>
+<p id="m">Type a query in the address bar.</p>
+<div class="g" id="g"></div>
+<p>KiteOS has no built-in search engine. Pick a site above, or set your own search address in Settings &gt; Browser data (use %s for the query). This build speaks HTTP only; HTTPS sites cannot be opened yet.</p>
+<script>
+var q = new URLSearchParams(location.search).get('q') || '';
+if (q) {
+  document.getElementById('t').textContent = 'Search for "' + q + '"';
+  document.getElementById('m').textContent = 'Choose where to search:';
+  var e = encodeURIComponent(q), engines = [
+    ['DuckDuckGo Lite', 'http://lite.duckduckgo.com/lite/?q=' + e],
+    ['Wikipedia', 'http://en.wikipedia.org/w/index.php?search=' + e],
+    ['Wiktionary', 'http://en.wiktionary.org/w/index.php?search=' + e]
+  ];
+  var h = '';
+  for (var i = 0; i < engines.length; i++) h += '<div class="c"><a href="' + engines[i][1] + '">' + engines[i][0] + '</a></div>';
+  document.getElementById('g').innerHTML = h;
+}
+</script></body></html>

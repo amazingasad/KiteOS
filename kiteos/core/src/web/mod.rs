@@ -55,6 +55,52 @@ struct JsState {
     vh: f32,
     scroll_to: Option<usize>,
     focus_req: Option<usize>,
+    fetches: Vec<FetchReq>,
+    fetch_wait: BTreeMap<u32, Value>,
+    next_fetch: u32,
+    cookies: BTreeMap<String, String>,
+    cookie_out: Vec<String>,
+    storage_dirty: bool,
+    session: BTreeMap<String, String>,
+    origin: String,
+    perms: Vec<(u32, String)>,
+    perm_wait: BTreeMap<u32, Value>,
+    next_perm: u32,
+}
+
+/// A `fetch()` the page script issued; the host performs it and answers with `Page::provide_fetch`.
+#[derive(Clone, Debug)]
+pub struct FetchReq {
+    pub id: u32,
+    pub url: String,
+    pub method: String,
+    pub body: Vec<u8>,
+    pub headers: Vec<(String, String)>,
+}
+
+/// Raw response handed back by the host for a `fetch()`.
+pub struct FetchRes {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+    pub url: String,
+}
+
+/// Site-data isolation key: scheme://host[:port] for network pages, "local" for kite:/file: pages.
+pub fn origin_of(url: &str) -> String {
+    for sch in ["http://", "https://"] {
+        if let Some(rest) = url.strip_prefix(sch) {
+            let end = rest.find(|c| c == '/' || c == '?' || c == '#').unwrap_or(rest.len());
+            return format!("{}{}", sch, rest[..end].to_ascii_lowercase());
+        }
+    }
+    "local".to_string()
+}
+/// Host part used for the cookie jar.
+pub fn host_of(url: &str) -> String {
+    let o = origin_of(url);
+    let h = o.split("://").nth(1).unwrap_or("");
+    h.split(':').next().unwrap_or("").to_string()
 }
 
 #[derive(Clone)]
@@ -634,7 +680,210 @@ fn dispatch(c: &Ctx, it: &mut Interp, target: usize, name: &str, props: &[(&str,
     c.js.borrow().prevent
 }
 
+const SHIM: &str = "
+var Notification = {
+  permission: 'default',
+  __call: function (title, o) { __notify(title, o && o.body); },
+  requestPermission: function (cb) {
+    return __perm('notifications').then(function (g) { Notification.permission = g ? 'granted' : 'denied'; if (cb) cb(Notification.permission); return Notification.permission; });
+  }
+};
+navigator.geolocation = {
+  getCurrentPosition: function (ok, err) {
+    __perm('geolocation').then(function (g) { if (err) err({ code: g ? 2 : 1, message: g ? 'Position unavailable' : 'User denied Geolocation' }); });
+  },
+  watchPosition: function (ok, err) { navigator.geolocation.getCurrentPosition(ok, err); return 1; },
+  clearWatch: function () {}
+};
+navigator.mediaDevices = {
+  getUserMedia: function (c) {
+    var n = (c && c.video) ? 'camera' : 'microphone';
+    return __perm(n).then(function (g) { var e = new Error(g ? 'Requested device not found' : 'Permission denied'); e.name = g ? 'NotFoundError' : 'NotAllowedError'; throw e; });
+  }
+};
+navigator.onLine = true;
+var URLSearchParams = {
+  __call: function (init) {
+    var s = String(init || ''), m = {};
+    if (s.charAt(0) == '?') s = s.substring(1);
+    if (s) {
+      var parts = s.split('&');
+      for (var i = 0; i < parts.length; i++) {
+        var kv = parts[i].split('=');
+        m[decodeURIComponent(kv[0].split('+').join(' '))] = decodeURIComponent(kv.slice(1).join('=').split('+').join(' '));
+      }
+    }
+    return {
+      get: function (k) { return m[k] !== undefined ? m[k] : null; },
+      has: function (k) { return m[k] !== undefined; },
+      set: function (k, v) { m[k] = String(v); },
+      toString: function () { var a = []; for (var k in m) a.push(encodeURIComponent(k) + '=' + encodeURIComponent(m[k])); return a.join('&'); }
+    };
+  }
+};
+";
+
+fn make_store(ctx: &Ctx, session: bool) -> Value {
+    fn with<R>(c: &Ctx, session: bool, f: impl FnOnce(&mut BTreeMap<String, String>) -> R) -> R {
+        let mut js = c.js.borrow_mut();
+        if session {
+            f(&mut js.session)
+        } else {
+            f(&mut js.storage)
+        }
+    }
+    let st = Value::new_obj();
+    {
+        let mut m = st.borrow_mut();
+        let c = ctx.clone();
+        m.insert("getItem".into(), Value::native(move |_, _, a| Ok(with(&c, session, |s| s.get(&arg(a, 0).to_str()).map(|v| Value::str(v))).unwrap_or(Value::Null))));
+        let c = ctx.clone();
+        m.insert("setItem".into(), Value::native(move |it, _, a| {
+            let (k, v) = (arg(a, 0).to_str(), arg(a, 1).to_str());
+            // 5 MB per origin, like browsers
+            let used: usize = with(&c, session, |s| s.iter().filter(|(kk, _)| **kk != k).map(|(kk, vv)| kk.len() + vv.len()).sum());
+            if used + k.len() + v.len() > 5 * 1024 * 1024 {
+                return Err(it.error("QuotaExceededError", "storage quota exceeded"));
+            }
+            with(&c, session, |s| s.insert(k, v));
+            if !session {
+                c.js.borrow_mut().storage_dirty = true;
+            }
+            Ok(Value::Undef)
+        }));
+        let c = ctx.clone();
+        m.insert("removeItem".into(), Value::native(move |_, _, a| {
+            with(&c, session, |s| s.remove(&arg(a, 0).to_str()));
+            if !session {
+                c.js.borrow_mut().storage_dirty = true;
+            }
+            Ok(Value::Undef)
+        }));
+        let c = ctx.clone();
+        m.insert("clear".into(), Value::native(move |_, _, _| {
+            with(&c, session, |s| s.clear());
+            if !session {
+                c.js.borrow_mut().storage_dirty = true;
+            }
+            Ok(Value::Undef)
+        }));
+        let c = ctx.clone();
+        m.insert("key".into(), Value::native(move |_, _, a| {
+            let i = arg(a, 0).to_num() as usize;
+            Ok(with(&c, session, |s| s.keys().nth(i).map(|k| Value::str(k))).unwrap_or(Value::Null))
+        }));
+        let c = ctx.clone();
+        m.insert("__get".into(), Value::native(move |_, _, a| {
+            let k = arg(a, 0).to_str();
+            if k == "length" {
+                return Ok(Value::Num(with(&c, session, |s| s.len()) as f64));
+            }
+            Ok(with(&c, session, |s| s.get(&k).map(|v| Value::str(v))).unwrap_or(Value::Undef))
+        }));
+        let c = ctx.clone();
+        m.insert("__set".into(), Value::native(move |_, _, a| {
+            with(&c, session, |s| s.insert(arg(a, 0).to_str(), arg(a, 1).to_str()));
+            if !session {
+                c.js.borrow_mut().storage_dirty = true;
+            }
+            Ok(Value::Undef)
+        }));
+    }
+    Value::Obj(st)
+}
+
+fn make_response(it: &mut Interp, r: FetchRes) -> Value {
+    let body: Rc<Vec<u8>> = Rc::new(r.body);
+    let hdrs: Rc<Vec<(String, String)>> = Rc::new(r.headers);
+    let resp = Value::new_obj();
+    {
+        let mut m = resp.borrow_mut();
+        m.insert("ok".into(), Value::Bool(r.status >= 200 && r.status < 300));
+        m.insert("status".into(), Value::Num(r.status as f64));
+        m.insert("statusText".into(), Value::str(""));
+        m.insert("url".into(), Value::string(r.url));
+        m.insert("redirected".into(), Value::Bool(false));
+        let h = Value::new_obj();
+        {
+            let hh = hdrs.clone();
+            h.borrow_mut().insert("get".into(), Value::native(move |_, _, a| {
+                let n = arg(a, 0).to_str();
+                Ok(hh.iter().find(|(k, _)| k.eq_ignore_ascii_case(&n)).map(|(_, v)| Value::str(v)).unwrap_or(Value::Null))
+            }));
+            let hh = hdrs.clone();
+            h.borrow_mut().insert("has".into(), Value::native(move |_, _, a| {
+                let n = arg(a, 0).to_str();
+                Ok(Value::Bool(hh.iter().any(|(k, _)| k.eq_ignore_ascii_case(&n))))
+            }));
+        }
+        m.insert("headers".into(), Value::Obj(h));
+        let b = body.clone();
+        m.insert("text".into(), Value::native(move |it, _, _| Ok(it.to_promise(Value::string(String::from_utf8_lossy(&b).to_string())))));
+        let b = body.clone();
+        m.insert("json".into(), Value::native(move |it, _, _| {
+            let p = it.new_promise();
+            match crate::script::json::parse(&String::from_utf8_lossy(&b)) {
+                Ok(v) => it.resolve_promise(&p, v),
+                Err(e) => {
+                    let er = it.error("SyntaxError", &e);
+                    it.reject_promise(&p, er)
+                }
+            }
+            Ok(p)
+        }));
+        let b = body.clone();
+        m.insert("arrayBuffer".into(), Value::native(move |it, _, _| Ok(it.to_promise(Value::arr(b.iter().map(|x| Value::Num(*x as f64)).collect())))));
+        let c = resp.clone();
+        let _ = c;
+    }
+    let _ = it;
+    Value::Obj(resp)
+}
+
 fn install_globals(ctx: &Ctx, it: &mut Interp) {
+    let c = ctx.clone();
+    it.define_global("__perm", Value::native(move |it, _, a| {
+        let p = it.new_promise();
+        let mut js = c.js.borrow_mut();
+        js.next_perm += 1;
+        let id = js.next_perm;
+        js.perm_wait.insert(id, p.clone());
+        js.perms.push((id, arg(a, 0).to_str()));
+        Ok(p)
+    }));
+    let c = ctx.clone();
+    it.define_global("__notify", Value::native(move |_, _, a| {
+        let t = format!("{}{}", arg(a, 0).to_str(), if matches!(arg(a, 1), Value::Undef | Value::Null) { String::new() } else { format!(": {}", arg(a, 1).to_str()) });
+        c.js.borrow_mut().alerts.push(t);
+        Ok(Value::Undef)
+    }));
+    let c = ctx.clone();
+    it.define_global("fetch", Value::native(move |it, _, a| {
+        let p = it.new_promise();
+        let (url_arg, init) = (arg(a, 0), arg(a, 1));
+        let url = if let Value::Obj(_) = url_arg { url_arg.get("url").to_str() } else { url_arg.to_str() };
+        let base = c.js.borrow().url.clone();
+        let url = crate::net::resolve_url(&base, &url);
+        let method = init.get_str("method").unwrap_or_else(|| "GET".to_string()).to_ascii_uppercase();
+        let body = match init.get("body") {
+            Value::Undef | Value::Null => Vec::new(),
+            Value::Obj(_) | Value::Arr(_) => crate::script::json::stringify(&init.get("body"), false).unwrap_or_default().into_bytes(),
+            v => v.to_str().into_bytes(),
+        };
+        let mut headers = Vec::new();
+        if let Value::Obj(h) = init.get("headers") {
+            for (k, v) in h.borrow().iter() {
+                headers.push((k.clone(), v.to_str()));
+            }
+        }
+        let mut js = c.js.borrow_mut();
+        js.next_fetch += 1;
+        let id = js.next_fetch;
+        js.fetch_wait.insert(id, p.clone());
+        js.fetches.push(FetchReq { id, url, method, body, headers });
+        Ok(p)
+    }));
+
     // document
     let doc = Value::new_obj();
     {
@@ -705,12 +954,26 @@ fn install_globals(ctx: &Ctx, it: &mut Interp) {
                 "title" => Value::string(d.find_tag(0, "title").map(|t| d.text_content(t).trim().to_string()).unwrap_or_default()),
                 "URL" | "location" => Value::string(c.js.borrow().url.clone()),
                 "readyState" => Value::str("complete"),
-                "cookie" => Value::str(""),
+                "cookie" => Value::string(c.js.borrow().cookies.iter().map(|(k, v)| format!("{}={}", k, v)).collect::<Vec<_>>().join("; ")),
                 _ => Value::Undef,
             })
         }));
         let c = ctx.clone();
         m.insert("__set".into(), Value::native(move |_, _, a| {
+            if arg(a, 0).to_str() == "cookie" {
+                let raw = arg(a, 1).to_str();
+                let first = raw.split(';').next().unwrap_or("");
+                if let Some((k, v)) = first.split_once('=') {
+                    let mut js = c.js.borrow_mut();
+                    let lower = raw.to_ascii_lowercase();
+                    if lower.contains("max-age=0") || lower.contains("max-age=-") || lower.contains("1970") {
+                        js.cookies.remove(k.trim());
+                    } else {
+                        js.cookies.insert(k.trim().to_string(), v.trim().to_string());
+                    }
+                    js.cookie_out.push(raw);
+                }
+            }
             if arg(a, 0).to_str() == "title" {
                 let mut d = c.dom.borrow_mut();
                 if let Some(t) = d.find_tag(0, "title") {
@@ -734,6 +997,16 @@ fn install_globals(ctx: &Ctx, it: &mut Interp) {
                 "pathname" => Value::string(url.splitn(4, '/').nth(3).map(|p| format!("/{}", p.split(['?', '#']).next().unwrap_or(""))).unwrap_or("/".into())),
                 "host" | "hostname" => Value::string(url.splitn(4, '/').nth(2).unwrap_or("").to_string()),
                 "protocol" => Value::string(url.split(':').next().map(|p| format!("{}:", p)).unwrap_or_default()),
+                "search" => Value::string(match url.split('#').next().unwrap_or("").split_once('?') {
+                    Some((_, q)) if !q.is_empty() => format!("?{}", q),
+                    _ => String::new(),
+                }),
+                "hash" => Value::string(match url.split_once('#') {
+                    Some((_, h)) if !h.is_empty() => format!("#{}", h),
+                    _ => String::new(),
+                }),
+                "origin" => Value::string(origin_of(&url)),
+                "toString" => Value::native(|_, _, _| Ok(Value::Undef)),
                 _ => Value::Undef,
             })
         }));
@@ -805,29 +1078,8 @@ fn install_globals(ctx: &Ctx, it: &mut Interp) {
 
     // navigator, localStorage, window
     it.define_global("navigator", Value::obj_from(alloc::vec![("userAgent", Value::str("Mozilla/5.0 (KiteOS) KiteBrowser/1.0")), ("language", Value::str("en-US")), ("platform", Value::str("KiteOS"))]));
-    let ls = Value::new_obj();
-    {
-        let mut m = ls.borrow_mut();
-        let c = ctx.clone();
-        m.insert("getItem".into(), Value::native(move |_, _, a| Ok(c.js.borrow().storage.get(&arg(a, 0).to_str()).map(|s| Value::str(s)).unwrap_or(Value::Null))));
-        let c = ctx.clone();
-        m.insert("setItem".into(), Value::native(move |_, _, a| {
-            c.js.borrow_mut().storage.insert(arg(a, 0).to_str(), arg(a, 1).to_str());
-            Ok(Value::Undef)
-        }));
-        let c = ctx.clone();
-        m.insert("removeItem".into(), Value::native(move |_, _, a| {
-            c.js.borrow_mut().storage.remove(&arg(a, 0).to_str());
-            Ok(Value::Undef)
-        }));
-        let c = ctx.clone();
-        m.insert("clear".into(), Value::native(move |_, _, _| {
-            c.js.borrow_mut().storage.clear();
-            Ok(Value::Undef)
-        }));
-    }
-    it.define_global("localStorage", Value::Obj(ls.clone()));
-    it.define_global("sessionStorage", Value::Obj(ls));
+    it.define_global("localStorage", make_store(ctx, false));
+    it.define_global("sessionStorage", make_store(ctx, true));
     let win = Value::new_obj();
     {
         let mut m = win.borrow_mut();
@@ -849,7 +1101,7 @@ fn install_globals(ctx: &Ctx, it: &mut Interp) {
         }));
     }
     let wv = Value::Obj(win);
-    for g in ["document", "location", "navigator", "localStorage", "console", "setTimeout", "setInterval", "clearTimeout", "clearInterval", "alert", "Math", "JSON", "parseInt", "parseFloat"] {
+    for g in ["document", "location", "navigator", "localStorage", "sessionStorage", "fetch", "Promise", "queueMicrotask", "console", "setTimeout", "setInterval", "clearTimeout", "clearInterval", "alert", "Math", "JSON", "parseInt", "parseFloat", "encodeURIComponent", "decodeURIComponent", "encodeURI", "decodeURI"] {
         if let Some(v) = it.global(g) {
             wv.set(g, v);
         }
@@ -868,6 +1120,7 @@ impl Page {
         let mut interp = Interp::new();
         interp.limit = 6_000_000;
         install_globals(&ctx, &mut interp);
+        let _ = interp.run(SHIM);
         Page {
             ctx,
             interp,
@@ -898,9 +1151,26 @@ impl Page {
 
     /// Fresh document from HTML. Subresources to fetch are available via `take_requests`.
     pub fn load(&mut self, url: &str, html: &str) {
+        self.load_with(url, html, BTreeMap::new(), BTreeMap::new());
+    }
+
+    /// Load a document with the origin's persisted localStorage and cookies already in place.
+    /// sessionStorage survives only navigations inside the same origin; pending fetches are dropped.
+    pub fn load_with(&mut self, url: &str, html: &str, local: BTreeMap<String, String>, cookies: BTreeMap<String, String>) {
         *self.ctx.dom.borrow_mut() = parse_document(html);
         {
             let mut js = self.ctx.js.borrow_mut();
+            let origin = origin_of(url);
+            if js.origin != origin {
+                js.session.clear();
+            }
+            js.origin = origin;
+            js.storage = local;
+            js.storage_dirty = false;
+            js.cookies = cookies;
+            js.cookie_out.clear();
+            js.fetches.clear();
+            js.fetch_wait.clear();
             js.url = url.to_string();
             js.listeners.clear();
             js.timers.clear();
@@ -1078,7 +1348,7 @@ impl Page {
         self.title = dom.find_tag(0, "title").map(|t| dom.text_content(t).trim().to_string()).unwrap_or_default();
         let mut rects = BTreeMap::new();
         for it in &self.items {
-            if matches!(it.kind, ItemKind::Rect { .. } | ItemKind::Control | ItemKind::Image { .. }) {
+            if matches!(it.kind, ItemKind::Rect { .. } | ItemKind::Control { .. } | ItemKind::Image { .. }) {
                 rects.entry(it.node).or_insert((it.x, it.y, it.w, it.h));
             }
         }
@@ -1162,6 +1432,64 @@ impl Page {
         active || !self.ctx.js.borrow().timers.is_empty() || self.loading
     }
 
+    pub fn take_perm_requests(&mut self) -> Vec<(u32, String)> {
+        core::mem::take(&mut self.ctx.js.borrow_mut().perms)
+    }
+    pub fn provide_perm(&mut self, id: u32, granted: bool) {
+        let Some(p) = self.ctx.js.borrow_mut().perm_wait.remove(&id) else { return };
+        self.interp.resolve_promise(&p, Value::Bool(granted));
+        self.interp.begin_event();
+        self.interp.run_microtasks();
+        self.drain_js();
+        self.dirty = true;
+    }
+    pub fn origin(&self) -> String {
+        self.ctx.js.borrow().origin.clone()
+    }
+    pub fn take_fetches(&mut self) -> Vec<FetchReq> {
+        core::mem::take(&mut self.ctx.js.borrow_mut().fetches)
+    }
+    /// localStorage of the current origin when a script changed it since the last call.
+    pub fn take_storage(&mut self) -> Option<(String, BTreeMap<String, String>)> {
+        let mut js = self.ctx.js.borrow_mut();
+        if js.storage_dirty {
+            js.storage_dirty = false;
+            Some((js.origin.clone(), js.storage.clone()))
+        } else {
+            None
+        }
+    }
+    pub fn take_cookie_writes(&mut self) -> Vec<String> {
+        core::mem::take(&mut self.ctx.js.borrow_mut().cookie_out)
+    }
+    /// Answer a `fetch()`: Ok(response) or Err(network error text). Cross-origin responses need CORS approval.
+    pub fn provide_fetch(&mut self, id: u32, res: Result<FetchRes, String>) {
+        let Some(p) = self.ctx.js.borrow_mut().fetch_wait.remove(&id) else { return };
+        let origin = self.ctx.js.borrow().origin.clone();
+        match res {
+            Ok(r) => {
+                let ro = origin_of(&r.url);
+                let acao = r.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("access-control-allow-origin")).map(|(_, v)| v.trim().to_string());
+                let allowed = ro == origin || origin == "local" || ro == "local" || acao.as_deref() == Some("*") || acao.as_deref() == Some(origin.as_str());
+                if !allowed {
+                    let e = self.interp.error("TypeError", "Failed to fetch: blocked by CORS policy");
+                    self.interp.reject_promise(&p, e);
+                } else {
+                    let resp = make_response(&mut self.interp, r);
+                    self.interp.resolve_promise(&p, resp);
+                }
+            }
+            Err(msg) => {
+                let e = self.interp.error("TypeError", &format!("Failed to fetch: {}", msg));
+                self.interp.reject_promise(&p, e);
+            }
+        }
+        self.interp.begin_event();
+        self.interp.run_microtasks();
+        self.drain_js();
+        self.dirty = true;
+    }
+
     pub fn alerts(&mut self) -> Vec<String> {
         core::mem::take(&mut self.ctx.js.borrow_mut().alerts)
     }
@@ -1195,7 +1523,15 @@ impl Page {
     // -------------------------------------------------------------------- painting
     pub fn paint(&self, g: &mut Surface, x: f32, y: f32, th: &crate::theme::Theme, imgs: &mut ImageCache) {
         let dom = self.ctx.dom.borrow();
-        g.fill_rect(x as i32, y as i32, self.vw as i32 + 1, self.vh as i32 + 1, 0xFFFF_FFFF);
+        let mut canvas_bg = 0xFFFF_FFFFu32;
+        for tg in ["html", "body"] {
+            if let Some(n) = dom.find_tag(0, tg) {
+                if let Some(c) = self.item_bg_of(n) {
+                    canvas_bg = c;
+                }
+            }
+        }
+        g.fill_rect(x as i32, y as i32, self.vw as i32 + 1, self.vh as i32 + 1, canvas_bg);
         let top = self.scroll - 40.0;
         let bot = self.scroll + self.vh + 40.0;
         for it in &self.items {
@@ -1250,12 +1586,19 @@ impl Page {
                         }
                     }
                 }
-                ItemKind::Control => self.paint_control(&dom, g, it, ix, iy, th),
+                ItemKind::Control { look } => self.paint_control(&dom, g, it, ix, iy, th, *look),
             }
         }
     }
 
-    fn paint_control(&self, dom: &Dom, g: &mut Surface, it: &Item, x: f32, y: f32, th: &crate::theme::Theme) {
+    /// Background colour of the first Rect item laid out for node `n` (used for canvas propagation).
+    fn item_bg_of(&self, n: usize) -> Option<Argb> {
+        self.items.iter().find(|i| i.node == n).and_then(|i| match i.kind {
+            ItemKind::Rect { color, .. } if color >> 24 == 0xFF => Some(color),
+            _ => None,
+        })
+    }
+    fn paint_control(&self, dom: &Dom, g: &mut Surface, it: &Item, x: f32, y: f32, th: &crate::theme::Theme, look: Option<(Argb, Argb, f32)>) {
         let n = it.node;
         let tag = dom.tag(n).unwrap_or("");
         let ty = dom.attr(n, "type").unwrap_or("text");
@@ -1280,9 +1623,13 @@ impl Page {
             ("input", "submit") | ("input", "button") | ("input", "reset") | ("button", _) => {
                 let label = if tag == "button" { dom.text_content(n).trim().to_string() } else { dom.attr(n, "value").unwrap_or(if ty == "reset" { "Reset" } else { "Submit" }).to_string() };
                 let primary = ty == "submit" || tag == "button";
-                g.rrect(x, y, it.w, it.h, 10.0, if disabled { 0xFFD8_D8E0 } else if primary { th.accent } else { 0xFFE6_E6EE });
+                let (bg, fg, rad) = match look {
+                    Some((b, c, r)) if !disabled => (b, c, if r > 0.0 { r } else { 10.0 }),
+                    _ => (if disabled { 0xFFD8_D8E0 } else if primary { th.accent } else { 0xFFE6_E6EE }, if primary && !disabled { th.on_accent } else { 0xFF30_3040 }, 10.0),
+                };
+                g.rrect(x, y, it.w, it.h, rad, bg);
                 let tw = Surface::text_width(&label, size);
-                g.text(&label, x + (it.w - tw) / 2.0, y + (it.h - size) / 2.0, size, if primary && !disabled { th.on_accent } else { 0xFF30_3040 });
+                g.text(&label, x + (it.w - tw) / 2.0, y + (it.h - size) / 2.0, size, fg);
             }
             ("select", _) => {
                 g.rrect(x, y, it.w, it.h, 8.0, 0xFFFF_FFFF);

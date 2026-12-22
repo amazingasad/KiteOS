@@ -33,6 +33,7 @@ pub enum Expr {
     Index(Box<Expr>, Box<Expr>, bool),
     Typeof(Box<Expr>),
     Spread(Box<Expr>),
+    Await(Box<Expr>),
 }
 
 #[derive(Debug)]
@@ -60,6 +61,7 @@ pub struct FuncDef {
     pub params: Vec<(Rc<str>, Option<Expr>)>,
     pub body: FuncBody,
     pub arrow: bool,
+    pub is_async: bool,
 }
 
 #[derive(Debug)]
@@ -85,13 +87,14 @@ pub enum Stmt {
 pub struct Parser {
     t: Vec<Token>,
     i: usize,
+    in_async: u32,
 }
 
 type PR<T> = Result<T, String>;
 
 pub fn parse_program(src: &str) -> PR<Vec<Stmt>> {
     let t = lex(src)?;
-    let mut p = Parser { t, i: 0 };
+    let mut p = Parser { t, i: 0, in_async: 0 };
     let mut out = Vec::new();
     while !p.at_eof() {
         out.push(p.stmt()?);
@@ -101,7 +104,7 @@ pub fn parse_program(src: &str) -> PR<Vec<Stmt>> {
 
 pub fn parse_expression(src: &str) -> PR<Expr> {
     let t = lex(src)?;
-    let mut p = Parser { t, i: 0 };
+    let mut p = Parser { t, i: 0, in_async: 0 };
     let e = p.expr()?;
     Ok(e)
 }
@@ -204,7 +207,14 @@ impl Parser {
                 "function" => {
                     if let Tok::Ident(_) = self.peek_at(1) {
                         self.i += 1;
-                        let f = self.func_rest(true, false)?;
+                        let f = self.func_rest(true, false, false)?;
+                        return Ok(Stmt::Func(f));
+                    }
+                }
+                "async" => {
+                    if matches!(self.peek_at(1), Tok::Ident(f) if f == "function") && matches!(self.peek_at(2), Tok::Ident(_)) {
+                        self.i += 2;
+                        let f = self.func_rest(true, false, true)?;
                         return Ok(Stmt::Func(f));
                     }
                 }
@@ -368,12 +378,21 @@ impl Parser {
         Ok(Stmt::For { init, cond, update, body })
     }
 
-    fn func_rest(&mut self, named: bool, _expr: bool) -> PR<Rc<FuncDef>> {
+    fn func_rest(&mut self, named: bool, _expr: bool, is_async: bool) -> PR<Rc<FuncDef>> {
         let name = if named || matches!(self.peek(), Tok::Ident(_)) { Some(self.ident()?) } else { None };
         self.expect_p("(")?;
         let params = self.params()?;
-        let body = self.block()?;
-        Ok(Rc::new(FuncDef { name, params, body: FuncBody::Block(body), arrow: false }))
+        let body = self.async_block(is_async)?;
+        Ok(Rc::new(FuncDef { name, params, body: FuncBody::Block(body), arrow: false, is_async }))
+    }
+
+    /// Parse a function body with `await` enabled or disabled (nested non-async functions reset it).
+    fn async_block(&mut self, is_async: bool) -> PR<Vec<Stmt>> {
+        let saved = self.in_async;
+        self.in_async = if is_async { 1 } else { 0 };
+        let b = self.block();
+        self.in_async = saved;
+        b
     }
 
     fn params(&mut self) -> PR<Vec<(Rc<str>, Option<Expr>)>> {
@@ -425,23 +444,44 @@ impl Parser {
         false
     }
 
-    fn arrow_body(&mut self, params: Vec<(Rc<str>, Option<Expr>)>) -> PR<Expr> {
-        let body = if self.is_p("{") { FuncBody::Block(self.block()?) } else { FuncBody::Expr(self.assign()?) };
-        Ok(Expr::Func(Rc::new(FuncDef { name: None, params, body, arrow: true })))
+    fn arrow_body(&mut self, params: Vec<(Rc<str>, Option<Expr>)>, is_async: bool) -> PR<Expr> {
+        let saved = self.in_async;
+        self.in_async = if is_async { 1 } else { 0 };
+        let body = if self.is_p("{") { self.block().map(FuncBody::Block) } else { self.assign().map(FuncBody::Expr) };
+        self.in_async = saved;
+        Ok(Expr::Func(Rc::new(FuncDef { name: None, params, body: body?, arrow: true, is_async })))
     }
 
     fn assign(&mut self) -> PR<Expr> {
+        // async arrow functions: async (a) => ..., async a => ...
+        if self.is_kw("async") && !self.t[self.i + 1].nl {
+            let save = self.i;
+            self.i += 1;
+            if self.is_p("(") && self.is_arrow_ahead() {
+                self.i += 1;
+                let params = self.params()?;
+                self.expect_p("=>")?;
+                return self.arrow_body(params, true);
+            }
+            if let (Tok::Ident(n), Tok::P("=>")) = (self.peek().clone(), self.peek_at(1).clone()) {
+                if !is_keyword(&n) {
+                    self.i += 2;
+                    return self.arrow_body(vec![(Rc::from(n.as_str()), None)], true);
+                }
+            }
+            self.i = save;
+        }
         // arrow functions
         if self.is_p("(") && self.is_arrow_ahead() {
             self.i += 1;
             let params = self.params()?;
             self.expect_p("=>")?;
-            return self.arrow_body(params);
+            return self.arrow_body(params, false);
         }
         if let (Tok::Ident(n), Tok::P("=>")) = (self.peek().clone(), self.peek_at(1).clone()) {
             if !is_keyword(&n) {
                 self.i += 2;
-                return self.arrow_body(vec![(Rc::from(n.as_str()), None)]);
+                return self.arrow_body(vec![(Rc::from(n.as_str()), None)], false);
             }
         }
         let lhs = self.cond()?;
@@ -572,6 +612,11 @@ impl Parser {
             let e = self.unary()?;
             return Ok(Expr::Typeof(Box::new(e)));
         }
+        if self.in_async > 0 && self.is_kw("await") {
+            self.i += 1;
+            let e = self.unary()?;
+            return Ok(Expr::Await(Box::new(e)));
+        }
         if self.is_kw("delete") {
             self.i += 1;
             let e = self.unary()?;
@@ -686,7 +731,12 @@ impl Parser {
                 "undefined" => Ok(Expr::Undef),
                 "this" => Ok(Expr::This),
                 "function" => {
-                    let f = self.func_rest(false, true)?;
+                    let f = self.func_rest(false, true, false)?;
+                    Ok(Expr::Func(f))
+                }
+                "async" if matches!(self.peek(), Tok::Ident(f) if f == "function") => {
+                    self.i += 1;
+                    let f = self.func_rest(false, true, true)?;
                     Ok(Expr::Func(f))
                 }
                 _ => {
@@ -723,6 +773,11 @@ impl Parser {
                     if self.eat_p("...") {
                         props.push((PropKey::Spread, self.assign()?));
                     } else {
+                        let mut method_async = false;
+                        if self.is_kw("async") && matches!(self.peek_at(1), Tok::Ident(_) | Tok::Str(_)) && matches!(self.peek_at(2), Tok::P("(")) {
+                            self.i += 1;
+                            method_async = true;
+                        }
                         let key = match self.next() {
                             Tok::Ident(s) => PropKey::Name(Rc::from(s.as_str())),
                             Tok::Str(s) => PropKey::Name(Rc::from(s.as_str())),
@@ -741,9 +796,9 @@ impl Parser {
                             // method shorthand
                             self.i += 1;
                             let params = self.params()?;
-                            let body = self.block()?;
+                            let body = self.async_block(method_async)?;
                             let name = if let PropKey::Name(n) = &key { Some(n.clone()) } else { None };
-                            props.push((key, Expr::Func(Rc::new(FuncDef { name, params, body: FuncBody::Block(body), arrow: false }))));
+                            props.push((key, Expr::Func(Rc::new(FuncDef { name, params, body: FuncBody::Block(body), arrow: false, is_async: method_async }))));
                         } else if let PropKey::Name(n) = &key {
                             // shorthand {a}
                             let v = Expr::Ident(n.clone());

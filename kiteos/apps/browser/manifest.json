@@ -1,1 +1,1 @@
-{"id":"browser","name":"Browser","icon":"globe","color":"#3E9BFF","entry":"main.ks","version":"1.0","description":"Web browser with KiteOS's own HTML/CSS/JS engine.","permissions":["net","web","fs"]}
+{"id":"browser","name":"Browser","icon":"globe","color":"#3E9BFF","entry":"main.ks","version":"2.1.0","description":"Tabbed web browser with KiteOS's own HTML5/CSS/JS engine.","permissions":["net","web","fs"]}

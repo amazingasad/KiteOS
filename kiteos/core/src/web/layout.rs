@@ -12,7 +12,8 @@ pub enum ItemKind {
     Border { color: Argb, w: [f32; 4], radius: f32 },
     Text { s: String, size: f32, color: Argb, bold: bool, underline: bool },
     Image { src: String, alt: String, radius: f32 },
-    Control,
+    /// form control; `look` = author (bg, text colour, radius) when the stylesheet set a background
+    Control { look: Option<(Argb, Argb, f32)> },
 }
 
 #[derive(Clone, Debug)]
@@ -369,6 +370,9 @@ impl<'a> Lay<'a> {
         if s.display == Display::Flex {
             return self.flex(n, &kids, &s, x, y, w);
         }
+        if s.display == Display::Grid {
+            return self.grid(&kids, &s, x, y, w);
+        }
         let mut cursor = y;
         let mut prev_mb = 0.0f32;
         let mut inline_run: Vec<usize> = Vec::new();
@@ -563,7 +567,8 @@ impl<'a> Lay<'a> {
             let radius = self.st(n).map(|s| s.radius).unwrap_or(0.0);
             self.items.push(Item { x, y, w, h, node: n, kind: ItemKind::Image { src, alt: self.dom.attr(n, "alt").unwrap_or("").to_string(), radius } });
         } else {
-            self.items.push(Item { x, y, w, h, node: n, kind: ItemKind::Control });
+            let look = self.st(n).filter(|s| s.bg >> 24 != 0).map(|s| (s.bg, s.color, s.radius));
+            self.items.push(Item { x, y, w, h, node: n, kind: ItemKind::Control { look } });
         }
     }
 
@@ -574,12 +579,66 @@ impl<'a> Lay<'a> {
             return 0.0;
         }
         let _ = n;
+        if s.flex_row && s.wrap {
+            // greedy line breaking by base width, then each line is an ordinary flex row
+            let mut lines: Vec<Vec<usize>> = Vec::new();
+            let mut cur: Vec<usize> = Vec::new();
+            let mut used = 0.0f32;
+            for &c in &items {
+                let cs = self.st(c).cloned().unwrap_or_else(Style::root);
+                let hp = cs.padding[1] + cs.padding[3] + cs.border_w[1] + cs.border_w[3];
+                let bw = px(cs.width, w).map(|v| v + hp).unwrap_or_else(|| self.max_content(c).min(w))
+                    + px(cs.margin[3], w).unwrap_or(0.0) + px(cs.margin[1], w).unwrap_or(0.0);
+                if !cur.is_empty() && used + s.col_gap + bw > w + 0.01 {
+                    lines.push(core::mem::take(&mut cur));
+                    used = 0.0;
+                }
+                used += if cur.is_empty() { bw } else { s.col_gap + bw };
+                cur.push(c);
+            }
+            if !cur.is_empty() {
+                lines.push(cur);
+            }
+            let mut cy = y;
+            let mut one = s.clone();
+            one.wrap = false;
+            one.gap = s.col_gap;
+            for (i, ln) in lines.iter().enumerate() {
+                let h = self.flex_row_line(ln, &one, x, cy, w);
+                cy += h + if i + 1 < lines.len() { s.row_gap } else { 0.0 };
+            }
+            return cy - y;
+        }
         let gap = s.gap;
         if s.flex_row {
+            return self.flex_row_line(&items, s, x, y, w);
+        }
+        {
+            let mut cy = y;
+            for (i, &c) in items.iter().enumerate() {
+                let cs = self.st(c).cloned().unwrap_or_else(Style::root);
+                let mt = px(cs.margin[0], w).unwrap_or(0.0);
+                let mb = px(cs.margin[2], w).unwrap_or(0.0);
+                let stretch = s.align_items == 3 || px(cs.width, w).is_some();
+                let h = if stretch {
+                    self.block(c, x, cy + mt, w, None)
+                } else {
+                    let mc = self.max_content(c).min(w);
+                    let off = if s.align_items == 1 { (w - mc) / 2.0 } else if s.align_items == 2 { w - mc } else { 0.0 };
+                    self.block(c, x + off, cy + mt, w - off, Some(mc))
+                };
+                cy += mt + h + mb + if i + 1 < items.len() { gap } else { 0.0 };
+            }
+            cy - y
+        }
+    }
+
+    fn flex_row_line(&mut self, items: &[usize], s: &Style, x: f32, y: f32, w: f32) -> f32 {
+        let gap = s.gap;
             // base widths
             let mut base: Vec<f32> = Vec::new();
             let mut grows: Vec<f32> = Vec::new();
-            for &c in &items {
+            for &c in items {
                 let cs = self.st(c).cloned().unwrap_or_else(Style::root);
                 let hp = cs.padding[1] + cs.padding[3] + cs.border_w[1] + cs.border_w[3];
                 let ml = px(cs.margin[3], w).unwrap_or(0.0);
@@ -651,24 +710,103 @@ impl<'a> Lay<'a> {
                 }
             }
             row_h
-        } else {
-            let mut cy = y;
-            for (i, &c) in items.iter().enumerate() {
-                let cs = self.st(c).cloned().unwrap_or_else(Style::root);
-                let mt = px(cs.margin[0], w).unwrap_or(0.0);
-                let mb = px(cs.margin[2], w).unwrap_or(0.0);
-                let stretch = s.align_items == 3 || px(cs.width, w).is_some();
-                let h = if stretch {
-                    self.block(c, x, cy + mt, w, None)
-                } else {
-                    let mc = self.max_content(c).min(w);
-                    let off = if s.align_items == 1 { (w - mc) / 2.0 } else if s.align_items == 2 { w - mc } else { 0.0 };
-                    self.block(c, x + off, cy + mt, w - off, Some(mc))
-                };
-                cy += mt + h + mb + if i + 1 < items.len() { gap } else { 0.0 };
-            }
-            cy - y
+    }
+
+    /// CSS Grid subset: grid-template-columns (px, %, fr, auto, repeat, minmax/auto-fit), gaps, column spans.
+    fn grid(&mut self, kids: &[usize], s: &Style, x: f32, y: f32, w: f32) -> f32 {
+        let items: Vec<usize> = kids.iter().copied().filter(|&c| self.dom.tag(c).is_some()).collect();
+        if items.is_empty() {
+            return 0.0;
         }
+        let cg = s.col_gap;
+        let mut tracks: Vec<Track> = s.cols.clone();
+        if let Some(Track::AutoFit(min)) = tracks.first().copied() {
+            let n = (((w + cg) / (min.max(1.0) + cg)) as usize).max(1);
+            tracks = alloc::vec![Track::Fr(1.0); n];
+        }
+        if tracks.is_empty() {
+            tracks.push(Track::Fr(1.0));
+        }
+        let n = tracks.len();
+        let avail = (w - cg * (n as f32 - 1.0)).max(0.0);
+        let mut widths = alloc::vec![0.0f32; n];
+        let mut fixed = 0.0;
+        let mut frs = 0.0;
+        for (i, t) in tracks.iter().enumerate() {
+            match *t {
+                Track::Px(p) => { widths[i] = p; fixed += p; }
+                Track::Pct(p) => { widths[i] = w * p / 100.0; fixed += widths[i]; }
+                Track::Fr(f) => frs += f,
+                _ => {}
+            }
+        }
+        // auto tracks: widest max-content among single-span items in that column
+        let mut col = 0usize;
+        for &c in &items {
+            let sp = self.st(c).map(|c| c.span).unwrap_or(1);
+            let span = if sp == 0 { n } else { sp.min(n) };
+            if col + span > n { col = 0; }
+            if span == 1 && tracks[col] == Track::Auto {
+                let mc = self.max_content(c);
+                if mc > widths[col] { widths[col] = mc; }
+            }
+            col = (col + span) % n;
+        }
+        for (i, t) in tracks.iter().enumerate() {
+            if *t == Track::Auto { fixed += widths[i]; }
+        }
+        let free = (avail - fixed).max(0.0);
+        for (i, t) in tracks.iter().enumerate() {
+            if let Track::Fr(f) = *t {
+                widths[i] = if frs > 0.0 { free * f / frs.max(1.0).max(f.min(frs)) } else { 0.0 };
+                widths[i] = if frs > 0.0 { free * f / frs } else { 0.0 };
+            }
+        }
+        let mut offs = alloc::vec![0.0f32; n];
+        let mut acc = 0.0;
+        for i in 0..n { offs[i] = acc; acc += widths[i] + cg; }
+        let mut cy = y;
+        let mut col = 0usize;
+        let mut row: Vec<(usize, usize)> = Vec::new(); // (bg item index, height)
+        let mut row_h = 0.0f32;
+        let mut first_row = true;
+        let flush = |me: &mut Self, row: &mut Vec<(usize, usize)>, row_h: f32| {
+            for (bg, h) in row.drain(..) {
+                if (h as f32) < row_h { me.set_height(bg, row_h - 0.0); }
+            }
+        };
+        for &c in &items {
+            let sp = self.st(c).map(|c| c.span).unwrap_or(1);
+            let span = if sp == 0 { n } else { sp.min(n) };
+            if col + span > n || (col == 0 && !first_row && row.is_empty() && false) {
+                // wrap to next row
+                flush(self, &mut row, row_h);
+                cy += row_h + s.row_gap;
+                row_h = 0.0;
+                col = 0;
+            }
+            first_row = false;
+            let cw: f32 = (col..col + span).map(|i| widths[i]).sum::<f32>() + cg * (span as f32 - 1.0);
+            let bg = self.items.len();
+            let h = self.block(c, x + offs[col], cy, cw, Some(cw));
+            row.push((bg, h as usize));
+            if h > row_h { row_h = h; }
+            col += span;
+            if col >= n {
+                flush(self, &mut row, row_h);
+                cy += row_h + s.row_gap;
+                row_h = 0.0;
+                col = 0;
+                first_row = true;
+            }
+        }
+        if !row.is_empty() {
+            flush(self, &mut row, row_h);
+            cy += row_h;
+        } else {
+            cy -= s.row_gap;
+        }
+        cy - y
     }
 
     fn shift_items(&mut self, from: usize, dy: f32) {

@@ -233,6 +233,47 @@ pub fn install(it: &mut Interp) {
         }),
     );
     it.define_global("String", Value::Obj(string));
+    for (name, keep) in [("encodeURIComponent", "-_.!~*'()"), ("encodeURI", "-_.!~*'();/?:@&=+$,#")] {
+        it.define_global(
+            name,
+            Value::native(move |_, _, a| {
+                let s = arg(a, 0).to_str();
+                let mut out = String::new();
+                for b in s.bytes() {
+                    if b.is_ascii_alphanumeric() || keep.as_bytes().contains(&b) {
+                        out.push(b as char);
+                    } else {
+                        out.push_str(&format!("%{:02X}", b));
+                    }
+                }
+                Ok(Value::string(out))
+            }),
+        );
+    }
+    for name in ["decodeURIComponent", "decodeURI"] {
+        it.define_global(
+            name,
+            Value::native(|_, _, a| {
+                let s = arg(a, 0).to_str();
+                let b = s.as_bytes();
+                let mut out: Vec<u8> = Vec::new();
+                let mut i = 0;
+                while i < b.len() {
+                    if b[i] == b'%' && i + 2 < b.len() {
+                        let h = core::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|x| u8::from_str_radix(x, 16).ok());
+                        if let Some(v) = h {
+                            out.push(v);
+                            i += 3;
+                            continue;
+                        }
+                    }
+                    out.push(b[i]);
+                    i += 1;
+                }
+                Ok(Value::string(String::from_utf8_lossy(&out).to_string()))
+            }),
+        );
+    }
     it.define_global(
         "parseInt",
         Value::native(|_, _, a| {

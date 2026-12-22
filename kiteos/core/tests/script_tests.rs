@@ -140,3 +140,55 @@ fn string_methods() {
     assert_eq!(ev("'x'.repeat(3)"), "xxx");
     assert_eq!(ev("'abc'.indexOf('c')"), "2");
 }
+
+#[test]
+fn promises_then_chain_and_all() {
+    let src = "var out=[]; Promise.resolve(1).then(function(v){out.push('a'+v); return v+1;}).then(function(v){out.push('b'+v); throw 'x';}).catch(function(e){out.push('c'+e);}).finally(function(){out.push('f');});
+      Promise.all([1, Promise.resolve(2), new Promise(function(r){ r(3); })]).then(function(v){ out.push(v.join('-')); });
+      out.push('sync');";
+    assert_eq!(run_get(src, "out.join(',')"), "sync,a1,b2,1-2-3,cx,f");
+}
+
+#[test]
+fn async_await_basics() {
+    let src = "var log=[];
+      async function inc(x){ return x+1; }
+      async function main(){
+        log.push('start');
+        var a = await inc(1);
+        log.push('a'+a);
+        var b = (await inc(a)) * 10;
+        log.push('b'+b);
+        try { await Promise.reject('boom'); } catch (e) { log.push('caught '+e); } finally { log.push('fin'); }
+        for (var i=0;i<3;i++){ if (i==1) continue; await inc(i); log.push('i'+i); }
+        var k = 0;
+        while (k < 2) { k += await inc(0); }
+        var arr = [10,20];
+        for (var v of arr) { log.push('v'+(await inc(v))); }
+        if (await inc(0) == 1) { log.push('if'); }
+        return log.length;
+      }
+      var res; main().then(function(n){ res = n; });
+      log.push('after');";
+    let r = run_get(src, "log.join(',') + '|' + res");
+    assert_eq!(r, "start,after,a2,b30,caught boom,fin,i0,i2,v11,v21,if|11");
+}
+
+#[test]
+fn async_arrow_and_rejection() {
+    let src = "var out=[]; var f = async (x) => (await Promise.resolve(x)) * 2;
+      var g = async function(){ throw new Error('bad'); };
+      f(21).then(function(v){ out.push(v); });
+      g().catch(function(e){ out.push(e.message); });
+      var timers = async () => { var s = 0; for (var i=0;i<3;i++){ s += await f(i); } return s; };
+      timers().then(function(v){ out.push('s'+v); });";
+    assert_eq!(run_get(src, "out.join(',')"), "bad,42,s6");
+}
+
+#[test]
+fn async_waits_for_pending_promise() {
+    let src = "var res=''; var resolveLater; var p = new Promise(function(r){ resolveLater = r; });
+      async function w(){ var v = await p; res = 'got ' + v; }
+      w(); var before = res; resolveLater(7);";
+    assert_eq!(run_get(src, "'[' + before + ']' + res"), "[]got 7");
+}

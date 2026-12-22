@@ -1,6 +1,7 @@
 //! CSS parser + cascade for the KiteOS browser. Supports type/class/id/universal/attribute selectors,
 //! descendant & child combinators, selector lists, :first-child/:last-child/:not-free subset,
 //! specificity ordering, !important, inline styles and inheritance.
+use alloc::format;
 use super::dom::*;
 use crate::gfx::Argb;
 use alloc::string::{String, ToString};
@@ -193,6 +194,7 @@ fn parse_compound(s: &str) -> Option<Simple> {
                 match n.as_str() {
                     "first-child" => sm.first_child = true,
                     "last-child" => sm.last_child = true,
+                    "root" => sm.tag = Some("html".to_string()),
                     "hover" | "active" | "focus" | "visited" | "link" => return None,
                     _ => return None,
                 }
@@ -339,8 +341,20 @@ pub enum Display {
     Inline,
     InlineBlock,
     Flex,
+    Grid,
     None,
     ListItem,
+}
+
+/// One `grid-template-columns` track.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Track {
+    Px(f32),
+    Pct(f32),
+    Fr(f32),
+    Auto,
+    /// repeat(auto-fit|auto-fill, minmax(min, 1fr))
+    AutoFit(f32),
 }
 
 #[derive(Clone, Debug)]
@@ -374,6 +388,14 @@ pub struct Style {
     pub list_ordered: bool,
     pub float_right: bool,
     pub opacity: f32,
+    pub wrap: bool,
+    pub cols: Vec<Track>,
+    pub col_gap: f32,
+    pub row_gap: f32,
+    /// grid item column span (0 = whole row)
+    pub span: usize,
+    /// custom properties (`--name`), inherited
+    pub vars: alloc::rc::Rc<alloc::collections::BTreeMap<String, String>>,
 }
 
 impl Style {
@@ -408,6 +430,12 @@ impl Style {
             list_ordered: false,
             float_right: false,
             opacity: 1.0,
+            wrap: false,
+            cols: Vec::new(),
+            col_gap: 0.0,
+            row_gap: 0.0,
+            span: 1,
+            vars: alloc::rc::Rc::new(alloc::collections::BTreeMap::new()),
         }
     }
     fn inherit(parent: &Style) -> Style {
@@ -423,6 +451,7 @@ impl Style {
         s.nowrap = parent.nowrap;
         s.visible = parent.visible;
         s.list_ordered = parent.list_ordered;
+        s.vars = parent.vars.clone();
         s
     }
 }
@@ -535,6 +564,102 @@ fn sides(v: &str, font: f32, vw: f32) -> Option<[Len; 4]> {
     })
 }
 
+fn parse_tracks(v: &str, font: f32, vw: f32) -> Vec<Track> {
+    let mut out = Vec::new();
+    let one = |t: &str| -> Option<Track> {
+        if let Some(n) = t.strip_suffix("fr") {
+            return n.parse::<f32>().ok().map(|f| Track::Fr(f.max(0.0)));
+        }
+        if t == "auto" || t == "max-content" || t == "min-content" {
+            return Some(Track::Auto);
+        }
+        if t.starts_with("minmax(") {
+            let inner = &t[7..t.len().saturating_sub(1)];
+            let (a, b) = inner.split_once(',')?;
+            if b.trim().ends_with("fr") {
+                return Some(match parse_len(a.trim(), font, vw) {
+                    Some(Len::Px(p)) => Track::AutoFit(p),
+                    _ => Track::Fr(1.0),
+                });
+            }
+            return match parse_len(b.trim(), font, vw) {
+                Some(Len::Px(p)) => Some(Track::Px(p)),
+                _ => Some(Track::Auto),
+            };
+        }
+        match parse_len(t, font, vw) {
+            Some(Len::Px(p)) => Some(Track::Px(p)),
+            Some(Len::Pct(p)) => Some(Track::Pct(p)),
+            _ => None,
+        }
+    };
+    // split on whitespace outside parentheses
+    let mut toks: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut depth = 0;
+    for ch in v.chars() {
+        match ch {
+            '(' => {
+                depth += 1;
+                cur.push(ch);
+            }
+            ')' => {
+                depth -= 1;
+                cur.push(ch);
+            }
+            c if c.is_whitespace() && depth == 0 => {
+                if !cur.is_empty() {
+                    toks.push(core::mem::take(&mut cur));
+                }
+            }
+            _ => cur.push(ch),
+        }
+    }
+    if !cur.is_empty() {
+        toks.push(cur);
+    }
+    for t in toks {
+        if let Some(inner) = t.strip_prefix("repeat(").and_then(|r| r.strip_suffix(')')) {
+            if let Some((n, body)) = inner.split_once(',') {
+                let body = body.trim();
+                let n = n.trim();
+                let tr = one(body);
+                if n == "auto-fit" || n == "auto-fill" {
+                    if let Some(Track::AutoFit(m)) = tr {
+                        out.push(Track::AutoFit(m));
+                    } else if let Some(Track::Px(p)) = tr {
+                        out.push(Track::AutoFit(p));
+                    }
+                } else if let (Ok(k), Some(tr)) = (n.parse::<usize>(), tr) {
+                    for _ in 0..k.min(24) {
+                        out.push(tr);
+                    }
+                } else if let Ok(k) = n.parse::<usize>() {
+                    // repeat(n, a b c)
+                    for _ in 0..k.min(24) {
+                        let mut parts = Vec::new();
+                        let mut c2 = String::new();
+                        let mut d = 0;
+                        for ch in body.chars() {
+                            match ch {
+                                '(' => { d += 1; c2.push(ch); }
+                                ')' => { d -= 1; c2.push(ch); }
+                                c if c.is_whitespace() && d == 0 => { if !c2.is_empty() { parts.push(core::mem::take(&mut c2)); } }
+                                _ => c2.push(ch),
+                            }
+                        }
+                        if !c2.is_empty() { parts.push(c2); }
+                        for p in parts { if let Some(t) = one(&p) { out.push(t); } }
+                    }
+                }
+            }
+        } else if let Some(tr) = one(&t) {
+            out.push(tr);
+        }
+    }
+    out
+}
+
 pub fn apply_decl(s: &mut Style, name: &str, val: &str, parent: &Style, vw: f32) {
     let v = val.trim();
     let font = s.font_size;
@@ -543,8 +668,10 @@ pub fn apply_decl(s: &mut Style, name: &str, val: &str, parent: &Style, vw: f32)
             s.display = match v {
                 "none" => Display::None,
                 "inline" => Display::Inline,
-                "inline-block" | "inline-flex" => Display::InlineBlock,
-                "flex" => Display::Flex,
+                "inline-block" => Display::InlineBlock,
+                "inline-flex" => Display::Flex,
+                "flex" | "inline-flex-block" => Display::Flex,
+                "grid" | "inline-grid" => Display::Grid,
                 "list-item" => Display::ListItem,
                 _ => Display::Block,
             }
@@ -695,7 +822,43 @@ pub fn apply_decl(s: &mut Style, name: &str, val: &str, parent: &Style, vw: f32)
                 _ => 3,
             }
         }
-        "gap" | "column-gap" | "row-gap" => s.gap = px_of(parse_len(v.split_whitespace().next().unwrap_or("0"), font, vw).unwrap_or(Len::Px(0.0))),
+        "gap" | "grid-gap" => {
+            let mut it = v.split_whitespace();
+            let a = px_of(parse_len(it.next().unwrap_or("0"), font, vw).unwrap_or(Len::Px(0.0)));
+            let b = it.next().map(|t| px_of(parse_len(t, font, vw).unwrap_or(Len::Px(0.0)))).unwrap_or(a);
+            s.gap = a;
+            s.row_gap = a;
+            s.col_gap = b;
+        }
+        "column-gap" | "grid-column-gap" => s.col_gap = px_of(parse_len(v, font, vw).unwrap_or(Len::Px(0.0))),
+        "row-gap" | "grid-row-gap" => {
+            s.row_gap = px_of(parse_len(v, font, vw).unwrap_or(Len::Px(0.0)));
+            s.gap = s.row_gap;
+        }
+        "flex-wrap" => s.wrap = v == "wrap" || v == "wrap-reverse",
+        "flex-flow" => {
+            if v.contains("column") {
+                s.flex_row = false;
+            } else if v.contains("row") {
+                s.flex_row = true;
+            }
+            s.wrap = v.contains("wrap") && !v.contains("nowrap");
+        }
+        "grid-template-columns" => s.cols = parse_tracks(v, font, vw),
+        "grid-column" | "grid-column-start" => {
+            let t = v.trim();
+            s.span = if let Some(r) = t.strip_prefix("span ") {
+                r.trim().parse::<usize>().unwrap_or(1).max(1)
+            } else if t.contains("/") && t.contains("-1") {
+                0
+            } else if let Some((a, b)) = t.split_once('/') {
+                let a = a.trim().parse::<i32>().unwrap_or(1);
+                let b = b.trim().strip_prefix("span ").and_then(|x| x.trim().parse::<i32>().ok()).unwrap_or_else(|| b.trim().parse::<i32>().unwrap_or(a + 1) - a);
+                b.max(1) as usize
+            } else {
+                1
+            };
+        }
         "flex" | "flex-grow" => s.grow = v.split_whitespace().next().and_then(|x| x.parse::<f32>().ok()).unwrap_or(if v == "auto" { 1.0 } else { 0.0 }),
         "white-space" => {
             s.pre = v.starts_with("pre");
@@ -728,6 +891,39 @@ pub fn ua_sheet() -> Vec<Rule> {
 }
 
 /// Compute the style of element `n` given the parent's computed style.
+type Vars = alloc::collections::BTreeMap<String, String>;
+
+/// Replace every `var(--name[, fallback])` in `val` (nested, up to a fixed depth).
+pub fn subst_vars(val: &str, vars: &Vars) -> String {
+    let mut cur = val.to_string();
+    for _ in 0..8 {
+        let Some(p) = cur.find("var(") else { break };
+        let b = cur.as_bytes();
+        let mut depth = 0;
+        let mut end = None;
+        for (i, &ch) in b.iter().enumerate().skip(p + 3) {
+            if ch == b'(' {
+                depth += 1;
+            } else if ch == b')' {
+                depth -= 1;
+                if depth == 0 {
+                    end = Some(i);
+                    break;
+                }
+            }
+        }
+        let Some(e) = end else { break };
+        let inner = &cur[p + 4..e];
+        let (name, fb) = match inner.find(',') {
+            Some(c) => (inner[..c].trim(), Some(inner[c + 1..].trim())),
+            None => (inner.trim(), None),
+        };
+        let rep = vars.get(name).cloned().or_else(|| fb.map(|f| f.to_string())).unwrap_or_default();
+        cur = format!("{}{}{}", &cur[..p], rep, &cur[e + 1..]);
+    }
+    cur
+}
+
 pub fn compute_style(dom: &Dom, n: usize, parent: &Style, rules: &[&Rule], vw: f32) -> Style {
     let mut s = Style::inherit(parent);
     let tag = dom.tag(n).unwrap_or("");
@@ -753,25 +949,63 @@ pub fn compute_style(dom: &Dom, n: usize, parent: &Style, rules: &[&Rule], vw: f
             _ => 0,
         };
     }
+    let inline: Vec<(String, String, bool)> = dom.attr(n, "style").map(parse_decls).unwrap_or_default();
+    // custom properties first, so var() in any declaration of this element sees them
+    let has_custom = matched.iter().any(|(r, _)| r.decls.iter().any(|d| d.0.starts_with("--"))) || inline.iter().any(|d| d.0.starts_with("--"));
+    if has_custom {
+        let mut m: Vars = (*s.vars).clone();
+        for pass in 0..2 {
+            for (r, _) in &matched {
+                for (k, v, imp) in &r.decls {
+                    if k.starts_with("--") && (*imp == (pass == 1)) {
+                        let val = subst_vars(v, &m);
+                        m.insert(k.clone(), val);
+                    }
+                }
+            }
+            for (k, v, imp) in &inline {
+                if k.starts_with("--") && (*imp == (pass == 1)) {
+                    let val = subst_vars(v, &m);
+                    m.insert(k.clone(), val);
+                }
+            }
+        }
+        s.vars = alloc::rc::Rc::new(m);
+    }
+    let vars = s.vars.clone();
+    let ap = |s: &mut Style, k: &str, v: &str| {
+        if k.starts_with("--") {
+            return;
+        }
+        if v.contains("var(") {
+            let t = subst_vars(v, &vars);
+            apply_decl(s, k, &t, parent, vw);
+        } else {
+            apply_decl(s, k, v, parent, vw);
+        }
+    };
     for (r, _) in &matched {
         for (k, v, imp) in &r.decls {
             if !*imp {
-                apply_decl(&mut s, k, v, parent, vw);
+                ap(&mut s, k, v);
             }
         }
     }
-    if let Some(st) = dom.attr(n, "style") {
-        for (k, v, imp) in parse_decls(st) {
-            if !imp {
-                apply_decl(&mut s, &k, &v, parent, vw);
-            }
+    for (k, v, imp) in &inline {
+        if !*imp {
+            ap(&mut s, k, v);
         }
     }
     for (r, _) in &matched {
         for (k, v, imp) in &r.decls {
             if *imp {
-                apply_decl(&mut s, k, v, parent, vw);
+                ap(&mut s, k, v);
             }
+        }
+    }
+    for (k, v, imp) in &inline {
+        if *imp {
+            ap(&mut s, k, v);
         }
     }
     if tag == "ol" {

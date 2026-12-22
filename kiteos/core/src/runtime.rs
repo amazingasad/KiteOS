@@ -14,7 +14,7 @@ use crate::net::{split_url, HttpResponse};
 use crate::script::{json, Interp, Value};
 use crate::theme::Theme;
 use crate::ui::*;
-use crate::web::Page;
+use crate::web::{FetchRes, Page};
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::rc::Rc;
@@ -262,6 +262,7 @@ struct Timer {
 enum Job {
     Doc { push: bool },
     Res { url: String, img: bool },
+    Fetch { fid: u32 },
 }
 
 struct Slot {
@@ -271,6 +272,10 @@ struct Slot {
     jobs: BTreeMap<u32, Job>,
     loading: bool,
     error: String,
+    /// files the page saved into /home/Downloads (name, path, size, url), drained by `kite.web.takeDownloads`
+    downloads: Vec<(String, String, usize, String)>,
+    /// permission prompts waiting for the user: (id, origin, name)
+    perms: Vec<(u32, String, String)>,
 }
 
 #[derive(Default)]
@@ -325,8 +330,24 @@ fn local_path(u: &str) -> String {
     crate::fs::normalize(p)
 }
 pub fn err_page(url: &str, msg: &str) -> String {
-    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-    format!("<html><head><title>Cannot open page</title></head><body style=\"background:#f4f5ff;color:#161836;padding:18px\"><h2>Can't open this page</h2><p>{}</p><p style=\"color:#5c618f\">{}</p></body></html>", esc(url), esc(msg))
+    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+    let low = msg.to_ascii_lowercase();
+    let (title, hint) = if low.contains("offline") || low.contains("network is down") || low.contains("no network") {
+        ("You're offline", "Check Wi-Fi or mobile data, then try again.")
+    } else if low.contains("not found") && !url.starts_with("http") {
+        ("File not found", "This file was moved or deleted.")
+    } else if low.contains("resolve") || low.contains("dns") || low.contains("lookup") {
+        ("Server not found", "Check the address for typing mistakes.")
+    } else if low.contains("timed out") || low.contains("timeout") {
+        ("Connection timed out", "The server took too long to respond.")
+    } else if low.contains("tls") || low.contains("https") || low.contains("certificate") {
+        ("Secure connection failed", "This build can't verify HTTPS yet. Try the http:// version of the site.")
+    } else if low.contains("status") {
+        ("The server returned an error", "The site is reachable but could not serve this page.")
+    } else {
+        ("Can't open this page", "Something went wrong while loading it.")
+    };
+    format!("<html><head><title>{t}</title><style>body{{margin:0;padding:28px 22px;background:#f6f7fb;color:#14172b;font-family:sans-serif}}h2{{margin:0 0 8px 0;font-size:22px}}.u{{color:#5c618f;font-size:13px;margin:6px 0 14px 0}}.m{{color:#8a8fb5;font-size:12px;margin-bottom:18px}}a{{display:inline-block;padding:10px 18px;background:#3e6bff;color:#ffffff;border-radius:18px}}</style></head><body><h2>{t}</h2><p>{h}</p><p class=\"u\">{u}</p><p class=\"m\">{m}</p><a href=\"{ur}\">Try again</a></body></html>", t = title, h = hint, u = esc(url), ur = esc(url), m = esc(msg))
 }
 
 fn fs_allowed(man: &Manifest, path: &str, write: bool) -> bool {
@@ -673,12 +694,77 @@ impl App {
             for (url, kind) in reqs {
                 self.fetch_resource(id, &url, kind == 1);
             }
+            // site data written by page scripts, fetch() calls and permission prompts
+            let (store, cw, fetches, perms, purl) = {
+                let mut sh = self.sh.borrow_mut();
+                let Some(s) = sh.pages.get_mut(&id) else { continue };
+                (s.page.take_storage(), s.page.take_cookie_writes(), s.page.take_fetches(), s.page.take_perm_requests(), s.page.url.clone())
+            };
+            if let Some((origin, data)) = store {
+                if origin != "local" || purl.starts_with("kite:") || purl.starts_with("file:") {
+                    self.site_save(&origin, &data);
+                }
+            }
+            if !cw.is_empty() {
+                self.absorb_cookies(&purl, &cw);
+            }
+            for f in fetches {
+                self.start_fetch(id, f);
+            }
+            for (pid, name) in perms {
+                let origin = crate::web::origin_of(&purl);
+                match self.perm_lookup(&origin, &name) {
+                    Some(g) => {
+                        if let Some(s) = self.sh.borrow_mut().pages.get_mut(&id) {
+                            s.page.provide_perm(pid, g);
+                        }
+                    }
+                    None => {
+                        if let Some(s) = self.sh.borrow_mut().pages.get_mut(&id) {
+                            s.perms.push((pid, origin, name));
+                        }
+                    }
+                }
+                changed = true;
+            }
             if let Some(n) = nav {
                 self.navigate(id, &n.url, &n.method, n.body, true);
                 changed = true;
             }
         }
         changed
+    }
+
+    fn start_fetch(&mut self, slot: u32, f: crate::web::FetchReq) {
+        if is_local_url(&f.url) {
+            let d = self.sys.borrow().vfs.read(&local_path(&f.url));
+            let out = match d {
+                Some(b) => Ok(FetchRes { status: 200, headers: vec![("content-type".to_string(), guess_type(&f.url).to_string())], body: b, url: f.url.clone() }),
+                None => Ok(FetchRes { status: 404, headers: Vec::new(), body: Vec::new(), url: f.url.clone() }),
+            };
+            if let Some(s) = self.sh.borrow_mut().pages.get_mut(&slot) {
+                s.page.provide_fetch(f.id, out);
+            }
+        } else if f.url.starts_with("http://") || f.url.starts_with("https://") {
+            if !self.sys.borrow().net_up {
+                if let Some(s) = self.sh.borrow_mut().pages.get_mut(&slot) {
+                    s.page.provide_fetch(f.id, Err("offline".to_string()));
+                }
+                return;
+            }
+            let mut hdrs = f.headers.clone();
+            if !hdrs.iter().any(|(k, _)| k.eq_ignore_ascii_case("cookie")) {
+                if let Some(c) = self.cookie_header(&f.url) {
+                    hdrs.push(("Cookie".to_string(), c));
+                }
+            }
+            let id = self.queue_http(&f.url, &f.method, f.body.clone(), hdrs);
+            if let Some(s) = self.sh.borrow_mut().pages.get_mut(&slot) {
+                s.jobs.insert(id, Job::Fetch { fid: f.id });
+            }
+        } else if let Some(s) = self.sh.borrow_mut().pages.get_mut(&slot) {
+            s.page.provide_fetch(f.id, Err("unsupported URL scheme".to_string()));
+        }
     }
 
     fn fetch_resource(&mut self, slot: u32, url: &str, img: bool) {
@@ -720,6 +806,128 @@ impl App {
         id
     }
 
+    // ------------------------------------------------------------ browser site data
+    fn jar_load(&self) -> BTreeMap<String, BTreeMap<String, String>> {
+        let mut out = BTreeMap::new();
+        if let Some(d) = self.sys.borrow().vfs.read("/data/browser/cookies.json") {
+            if let Ok(v) = json::parse(&bytes_text(&d)) {
+                if let Value::Obj(o) = v {
+                    for (host, c) in o.borrow().iter() {
+                        let mut m = BTreeMap::new();
+                        if let Value::Obj(co) = c {
+                            for (k, v) in co.borrow().iter() {
+                                m.insert(k.clone(), v.to_str());
+                            }
+                        }
+                        out.insert(host.clone(), m);
+                    }
+                }
+            }
+        }
+        out
+    }
+    fn jar_save(&self, jar: &BTreeMap<String, BTreeMap<String, String>>) {
+        let o = Value::new_obj();
+        for (h, c) in jar {
+            let co = Value::new_obj();
+            for (k, v) in c {
+                co.borrow_mut().insert(k.clone(), Value::str(v));
+            }
+            o.borrow_mut().insert(h.clone(), Value::Obj(co));
+        }
+        if let Some(t) = json::stringify(&Value::Obj(o), false) {
+            let mut sys = self.sys.borrow_mut();
+            sys.vfs.mkdir("/data/browser");
+            let _ = sys.vfs.write("/data/browser/cookies.json", t.as_bytes());
+        }
+    }
+    fn cookie_header(&self, url: &str) -> Option<String> {
+        let host = crate::web::host_of(url);
+        let jar = self.jar_load();
+        let c = jar.get(&host)?;
+        if c.is_empty() {
+            return None;
+        }
+        Some(c.iter().map(|(k, v)| format!("{}={}", k, v)).collect::<Vec<_>>().join("; "))
+    }
+    /// Apply raw `Set-Cookie` / `document.cookie = ...` strings for the host of `url`.
+    fn absorb_cookies(&self, url: &str, raw: &[String]) {
+        if raw.is_empty() {
+            return;
+        }
+        let host = crate::web::host_of(url);
+        if host.is_empty() {
+            return;
+        }
+        let mut jar = self.jar_load();
+        let e = jar.entry(host).or_default();
+        for r in raw {
+            let first = r.split(';').next().unwrap_or("");
+            let lower = r.to_ascii_lowercase();
+            if let Some((k, v)) = first.split_once('=') {
+                if lower.contains("max-age=0") || lower.contains("max-age=-") || lower.contains("1970") {
+                    e.remove(k.trim());
+                } else {
+                    e.insert(k.trim().to_string(), v.trim().to_string());
+                }
+            }
+        }
+        self.jar_save(&jar);
+    }
+    fn site_path(origin: &str) -> String {
+        let safe: String = origin.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect();
+        format!("/data/browser/sites/{}.json", safe)
+    }
+    fn site_load(&self, origin: &str) -> BTreeMap<String, String> {
+        let mut m = BTreeMap::new();
+        if origin == "about:blank" {
+            return m;
+        }
+        if let Some(d) = self.sys.borrow().vfs.read(&Self::site_path(origin)) {
+            if let Ok(Value::Obj(o)) = json::parse(&bytes_text(&d)) {
+                for (k, v) in o.borrow().iter() {
+                    m.insert(k.clone(), v.to_str());
+                }
+            }
+        }
+        m
+    }
+    fn site_save(&self, origin: &str, data: &BTreeMap<String, String>) {
+        let o = Value::new_obj();
+        for (k, v) in data {
+            o.borrow_mut().insert(k.clone(), Value::str(v));
+        }
+        if let Some(t) = json::stringify(&Value::Obj(o), false) {
+            let mut sys = self.sys.borrow_mut();
+            sys.vfs.mkdir("/data/browser/sites");
+            let _ = sys.vfs.write(&Self::site_path(origin), t.as_bytes());
+        }
+    }
+    fn perm_lookup(&self, origin: &str, name: &str) -> Option<bool> {
+        let d = self.sys.borrow().vfs.read("/data/browser/permissions.json")?;
+        let v = json::parse(&bytes_text(&d)).ok()?;
+        match v.get(origin).get(name) {
+            Value::Bool(b) => Some(b),
+            _ => None,
+        }
+    }
+    fn unique_download_name(&self, name: &str) -> String {
+        let clean: String = name.chars().map(|c| if c.is_alphanumeric() || c == '.' || c == '-' || c == '_' || c == ' ' { c } else { '_' }).collect();
+        let clean = if clean.trim_matches('.').is_empty() { "download".to_string() } else { clean };
+        let sys = self.sys.borrow();
+        let mut cand = format!("/home/Downloads/{}", clean);
+        let mut n = 1;
+        while sys.vfs.read(&cand).is_some() {
+            let (stem, ext) = match clean.rfind('.') {
+                Some(i) if i > 0 => (&clean[..i], &clean[i..]),
+                _ => (clean.as_str(), ""),
+            };
+            cand = format!("/home/Downloads/{} ({}){}", stem, n, ext);
+            n += 1;
+        }
+        cand
+    }
+
     pub fn navigate(&mut self, slot: u32, url: &str, method: &str, body: Vec<u8>, push: bool) {
         let base = self.sh.borrow().pages.get(&slot).map(|s| s.page.url.clone()).unwrap_or_default();
         let url = if url.starts_with("about:") || url.starts_with("data:") { url.to_string() } else { crate::net::resolve_url(&base, url) };
@@ -750,7 +958,15 @@ impl App {
                 self.load_doc(slot, &url, &h, push);
                 return;
             }
-            let hdrs = if method == "POST" { vec![("Content-Type".to_string(), "application/x-www-form-urlencoded".to_string())] } else { Vec::new() };
+            if !self.sys.borrow().net_up {
+                let h = err_page(&url, "You're offline: no network connection");
+                self.load_doc(slot, &url, &h, push);
+                return;
+            }
+            let mut hdrs = if method == "POST" { vec![("Content-Type".to_string(), "application/x-www-form-urlencoded".to_string())] } else { Vec::new() };
+            if let Some(c) = self.cookie_header(&url) {
+                hdrs.push(("Cookie".to_string(), c));
+            }
             let id = self.queue_http(&url, method, body, hdrs);
             if let Some(s) = self.sh.borrow_mut().pages.get_mut(&slot) {
                 s.jobs.insert(id, Job::Doc { push });
@@ -766,8 +982,23 @@ impl App {
     fn load_doc(&mut self, slot: u32, url: &str, html: &str, push: bool) {
         {
             let mut sh = self.sh.borrow_mut();
+            let origin = crate::web::origin_of(url);
+            let (local, cookies) = if url.starts_with("http") {
+                drop(sh);
+                let l = self.site_load(&origin);
+                let c = self.jar_load().remove(&crate::web::host_of(url)).unwrap_or_default();
+                sh = self.sh.borrow_mut();
+                (l, c)
+            } else if origin == "local" && !url.starts_with("about:") {
+                drop(sh);
+                let l = self.site_load("local");
+                sh = self.sh.borrow_mut();
+                (l, BTreeMap::new())
+            } else {
+                (BTreeMap::new(), BTreeMap::new())
+            };
             if let Some(s) = sh.pages.get_mut(&slot) {
-                s.page.load(url, html);
+                s.page.load_with(url, html, local, cookies);
                 s.loading = false;
                 if push {
                     s.hist.truncate(s.pos + 1);
@@ -823,9 +1054,62 @@ impl App {
         let Some(slot) = slot else { return };
         let job = self.sh.borrow_mut().pages.get_mut(&slot).and_then(|s| s.jobs.remove(&id));
         match job {
+            Some(Job::Fetch { fid }) => {
+                let url = self.sh.borrow().pages.get(&slot).map(|s| s.page.url.clone()).unwrap_or_default();
+                let out = match res {
+                    Ok(r) => {
+                        let sc: Vec<String> = r.headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case("set-cookie")).map(|(_, v)| v.clone()).collect();
+                        self.absorb_cookies(&r.url, &sc);
+                        Ok(FetchRes { status: r.status, headers: r.headers.clone(), body: r.body.clone(), url: r.url.clone() })
+                    }
+                    Err(e) => Err(e),
+                };
+                let _ = url;
+                if let Some(s) = self.sh.borrow_mut().pages.get_mut(&slot) {
+                    s.page.provide_fetch(fid, out);
+                }
+                self.repaint = true;
+            }
             Some(Job::Doc { push }) => match res {
                 Ok(r) => {
+                    let sc: Vec<String> = r.headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case("set-cookie")).map(|(_, v)| v.clone()).collect();
+                    self.absorb_cookies(&r.url, &sc);
                     let ct = r.header("content-type").unwrap_or("").to_ascii_lowercase();
+                    let disp = r.header("content-disposition").unwrap_or("").to_string();
+                    let ct_main = ct.split(';').next().unwrap_or("").trim().to_string();
+                    let is_page = ct_main.is_empty() || ct_main.starts_with("text/") || ct_main.contains("html") || ct_main.contains("xml") || ct_main.starts_with("image/") || ct_main == "application/json";
+                    let attachment = disp.to_ascii_lowercase().contains("attachment");
+                    if r.status < 400 && (attachment || !is_page) {
+                        // not something the engine can show: save it into the OS Downloads folder
+                        let mut name = String::new();
+                        if let Some(i) = disp.to_ascii_lowercase().find("filename=") {
+                            name = disp[i + 9..].trim().trim_matches(|c| c == '"' || c == '\'' || c == ';').to_string();
+                        }
+                        if name.is_empty() {
+                            let path = r.url.split(|c| c == '?' || c == '#').next().unwrap_or("");
+                            name = path.rsplit('/').next().unwrap_or("").to_string();
+                        }
+                        let path = self.unique_download_name(&name);
+                        let ok = {
+                            let mut sys = self.sys.borrow_mut();
+                            sys.vfs.mkdir("/home/Downloads");
+                            sys.vfs.write(&path, &r.body).is_ok()
+                        };
+                        let nm = path.rsplit('/').next().unwrap_or("").to_string();
+                        if let Some(s) = self.sh.borrow_mut().pages.get_mut(&slot) {
+                            s.loading = false;
+                            if ok {
+                                s.downloads.push((nm.clone(), path.clone(), r.body.len(), r.url.clone()));
+                            } else {
+                                s.error = "Could not save the download (storage full?)".to_string();
+                            }
+                        }
+                        if ok {
+                            self.sys.borrow_mut().toasts.push(format!("Downloaded {}", nm));
+                        }
+                        self.repaint = true;
+                        return;
+                    }
                     let html = if ct.starts_with("image/") {
                         format!("<html><body style=\"margin:0;background:#000\"><img src=\"{}\" style=\"width:100%\"></body></html>", r.url)
                     } else if r.status >= 400 {
@@ -1885,7 +2169,7 @@ impl App {
                 let (w, h) = (sh.lw, sh.lh);
                 let mut page = Page::new(w, h);
                 page.load("about:blank", "<html><body></body></html>");
-                sh.pages.insert(id, Slot { page, hist: vec!["about:blank".into()], pos: 0, jobs: BTreeMap::new(), loading: false, error: String::new() });
+                sh.pages.insert(id, Slot { page, hist: vec!["about:blank".into()], pos: 0, jobs: BTreeMap::new(), loading: false, error: String::new(), downloads: Vec::new(), perms: Vec::new() });
                 Ok(num(id as f64))
             });
             let s = sh.clone();
@@ -1904,11 +2188,55 @@ impl App {
                         ("canBack", Value::Bool(p.pos > 0)),
                         ("canForward", Value::Bool(p.pos + 1 < p.hist.len())),
                         ("error", Value::string(p.error.clone())),
+                        ("origin", Value::string(p.page.origin())),
+                        ("downloads", num(p.downloads.len() as f64)),
+                        ("perms", num(p.perms.len() as f64)),
                         ("scroll", num(p.page.scroll as f64)),
                         ("docHeight", num(p.page.doc_h as f64)),
                     ]),
                     None => Value::Null,
                 })
+            });
+            let s = sh.clone();
+            def!(wb, "takeDownloads", move |_, _, a| {
+                let mut sh = s.borrow_mut();
+                Ok(match sh.pages.get_mut(&(arg(a, 0).as_i32() as u32)) {
+                    Some(p) => Value::arr(core::mem::take(&mut p.downloads).into_iter().map(|(n, path, size, url)| Value::obj_from(vec![("name", Value::string(n)), ("path", Value::string(path)), ("size", num(size as f64)), ("url", Value::string(url))])).collect()),
+                    None => Value::arr(Vec::new()),
+                })
+            });
+            let s = sh.clone();
+            def!(wb, "permRequests", move |_, _, a| {
+                let sh = s.borrow();
+                Ok(match sh.pages.get(&(arg(a, 0).as_i32() as u32)) {
+                    Some(p) => Value::arr(p.perms.iter().map(|(id, o, n)| Value::obj_from(vec![("id", num(*id as f64)), ("origin", Value::str(o)), ("name", Value::str(n))])).collect()),
+                    None => Value::arr(Vec::new()),
+                })
+            });
+            let (s, sy) = (sh.clone(), sys.clone());
+            def!(wb, "answerPerm", move |_, _, a| {
+                let (page, pid, granted, remember) = (arg(a, 0).as_i32() as u32, arg(a, 1).as_i32() as u32, arg(a, 2).truthy(), arg(a, 3).truthy());
+                let mut sh = s.borrow_mut();
+                if let Some(p) = sh.pages.get_mut(&page) {
+                    if let Some(i) = p.perms.iter().position(|(id, _, _)| *id == pid) {
+                        let (_, origin, name) = p.perms.remove(i);
+                        if remember {
+                            let mut sys = sy.borrow_mut();
+                            let cur = sys.vfs.read("/data/browser/permissions.json").and_then(|d| json::parse(&bytes_text(&d)).ok()).unwrap_or_else(|| Value::Obj(Value::new_obj()));
+                            if !matches!(cur.get(&origin), Value::Obj(_)) {
+                                cur.set(&origin, Value::Obj(Value::new_obj()));
+                            }
+                            cur.get(&origin).set(&name, Value::Bool(granted));
+                            if let Some(t) = json::stringify(&cur, false) {
+                                sys.vfs.mkdir("/data/browser");
+                                let _ = sys.vfs.write("/data/browser/permissions.json", t.as_bytes());
+                            }
+                        }
+                        p.page.provide_perm(pid, granted);
+                    }
+                }
+                sh.dirty = true;
+                Ok(Value::Undef)
             });
             let s = sh.clone();
             def!(wb, "eval", move |_, _, a| {
