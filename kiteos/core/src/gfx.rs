@@ -98,6 +98,12 @@ impl Paint {
             }
         }
     }
+    pub fn scaled(self, k: f32) -> Paint {
+        match self {
+            Paint::Solid(c) => Paint::Solid(c),
+            Paint::Linear { c0, c1, x0, y0, x1, y1 } => Paint::Linear { c0, c1, x0: x0 * k, y0: y0 * k, x1: x1 * k, y1: y1 * k },
+        }
+    }
     pub fn vertical(c0: Argb, c1: Argb, y0: f32, y1: f32) -> Paint {
         Paint::Linear { c0, c1, x0: 0.0, y0, x1: 0.0, y1 }
     }
@@ -122,11 +128,25 @@ pub struct Surface {
     pub h: i32,
     pub px: Vec<u32>,
     pub clip: IRect,
+    /// Logical→pixel scale applied to every drawing primitive (1.0 = raw pixels).
+    pub k: f32,
 }
 
 impl Surface {
     pub fn new(w: i32, h: i32) -> Surface {
-        Surface { w, h, px: vec![0xFF00_0000; (w * h) as usize], clip: IRect { x0: 0, y0: 0, x1: w, y1: h } }
+        Surface { w, h, px: vec![0xFF00_0000; (w * h) as usize], clip: IRect { x0: 0, y0: 0, x1: w, y1: h }, k: 1.0 }
+    }
+    /// A surface of logical size lw x lh rendered at `k` pixels per logical unit.
+    pub fn new_scaled(lw: i32, lh: i32, k: f32) -> Surface {
+        let mut s = Surface::new(ceilf(lw as f32 * k) as i32, ceilf(lh as f32 * k) as i32);
+        s.k = k;
+        s
+    }
+    pub fn lw(&self) -> f32 {
+        self.w as f32 / self.k
+    }
+    pub fn lh(&self) -> f32 {
+        self.h as f32 / self.k
     }
     pub fn clear(&mut self, c: Argb) {
         let c = 0xFF00_0000 | (c & 0x00FF_FFFF);
@@ -135,6 +155,8 @@ impl Surface {
         }
     }
     pub fn set_clip(&mut self, x: f32, y: f32, w: f32, h: f32) -> IRect {
+        let k = self.k;
+        let (x, y, w, h) = (x * k, y * k, w * k, h * k);
         let old = self.clip;
         let n = IRect {
             x0: maxf(old.x0 as f32, floorf(x)) as i32,
@@ -168,6 +190,15 @@ impl Surface {
     }
 
     pub fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: Argb) {
+        if self.k != 1.0 {
+            let k = self.k;
+            self.k = 1.0;
+            let (x0, y0) = (floorf(x as f32 * k + 0.5) as i32, floorf(y as f32 * k + 0.5) as i32);
+            let (x1, y1) = (floorf((x + w) as f32 * k + 0.5) as i32, floorf((y + h) as f32 * k + 0.5) as i32);
+            self.fill_rect(x0, y0, x1 - x0, y1 - y0, c);
+            self.k = k;
+            return;
+        }
         let x0 = x.max(self.clip.x0);
         let y0 = y.max(self.clip.y0);
         let x1 = (x + w).min(self.clip.x1);
@@ -195,6 +226,13 @@ impl Surface {
     /// Anti-aliased rounded rectangle with solid colour or gradient.
     pub fn rrect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, paint: impl Into<Paint>) {
         let paint = paint.into();
+        if self.k != 1.0 {
+            let k = self.k;
+            self.k = 1.0;
+            self.rrect(x * k, y * k, w * k, h * k, r * k, paint.scaled(k));
+            self.k = k;
+            return;
+        }
         if w <= 0.0 || h <= 0.0 {
             return;
         }
@@ -265,11 +303,25 @@ impl Surface {
     }
 
     pub fn circle(&mut self, cx: f32, cy: f32, r: f32, paint: impl Into<Paint>) {
+        if self.k != 1.0 {
+            let k = self.k;
+            self.k = 1.0;
+            self.circle(cx * k, cy * k, r * k, paint.into().scaled(k));
+            self.k = k;
+            return;
+        }
         self.rrect(cx - r, cy - r, r * 2.0, r * 2.0, r, paint);
     }
 
     /// Ring / stroked rounded rect outline of the given thickness.
     pub fn rrect_stroke(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, t: f32, c: Argb) {
+        if self.k != 1.0 {
+            let k = self.k;
+            self.k = 1.0;
+            self.rrect_stroke(x * k, y * k, w * k, h * k, r * k, t * k, c);
+            self.k = k;
+            return;
+        }
         // outer minus inner via two coverage passes into scratch-free approach:
         let iy0 = (floorf(y - 1.0) as i32).max(self.clip.y0);
         let iy1 = (ceilf(y + h + 1.0) as i32).min(self.clip.y1);
@@ -293,6 +345,13 @@ impl Surface {
 
     /// Soft drop shadow for a rounded rectangle.
     pub fn shadow(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, blur: f32, c: Argb) {
+        if self.k != 1.0 {
+            let k = self.k;
+            self.k = 1.0;
+            self.shadow(x * k, y * k, w * k, h * k, r * k, blur * k, c);
+            self.k = k;
+            return;
+        }
         let r = minf(r, minf(w, h) / 2.0);
         let m = blur;
         let iy0 = (floorf(y - m) as i32).max(self.clip.y0);
@@ -332,6 +391,13 @@ impl Surface {
     }
 
     pub fn line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, c: Argb) {
+        if self.k != 1.0 {
+            let k = self.k;
+            self.k = 1.0;
+            self.line(x0 * k, y0 * k, x1 * k, y1 * k, width * k, c);
+            self.k = k;
+            return;
+        }
         let dx = x1 - x0;
         let dy = y1 - y0;
         let len = sqrtf(dx * dx + dy * dy);
@@ -350,6 +416,14 @@ impl Surface {
 
     /// Even-odd polygon fill with 4x vertical / exact horizontal coverage.
     pub fn polygon(&mut self, pts: &[(f32, f32)], c: Argb) {
+        if self.k != 1.0 {
+            let k = self.k;
+            self.k = 1.0;
+            let v: Vec<(f32, f32)> = pts.iter().map(|p| (p.0 * k, p.1 * k)).collect();
+            self.polygon(&v, c);
+            self.k = k;
+            return;
+        }
         if pts.len() < 3 {
             return;
         }
@@ -421,56 +495,85 @@ impl Surface {
         }
     }
 
+    /// Grid unit -> px for a given text size (cap height = 6 units = 0.82 * size).
+    #[inline]
+    fn text_unit(size: f32) -> f32 {
+        size / 7.3
+    }
+
     pub fn text_width(s: &str, size: f32) -> f32 {
-        let sc = size / 8.0;
-        let mut n = 0;
-        for _ in s.chars() {
-            n += 1;
+        let sc = Self::text_unit(size);
+        let mut w = 0.0;
+        for ch in s.chars() {
+            w += font::advance(ch) * sc;
         }
-        n as f32 * 6.0 * sc
+        w
     }
 
     /// Draws text with top-left at (x,y); returns advance width. size = line cell height in px.
     pub fn text(&mut self, s: &str, x: f32, y: f32, size: f32, c: Argb) -> f32 {
-        let sc = size / 8.0;
+        if self.k != 1.0 {
+            let k = self.k;
+            self.k = 1.0;
+            let r = self.text(s, x * k, y * k, size * k, c);
+            self.k = k;
+            return r / k;
+        }
+        let sc = Self::text_unit(size);
         let mut cx = x;
         for ch in s.chars() {
-            if ch != ' ' {
-                self.glyph(ch, cx, y, sc, c);
+            let (adv, path) = font::glyph(ch);
+            if !path.is_empty() {
+                self.glyph(path, adv, cx, y + 0.06 * size - 0.5 * sc, sc, c);
             }
-            cx += 6.0 * sc;
+            cx += adv * sc;
         }
         cx - x
     }
 
-    fn glyph(&mut self, ch: char, x: f32, y: f32, sc: f32, c: Argb) {
-        let g = font::glyph_index(ch);
-        let bx0 = floorf(x - 0.5) as i32;
-        let by0 = floorf(y - 0.5) as i32;
-        let bx1 = ceilf(x + 5.0 * sc + 0.5) as i32;
-        let by1 = ceilf(y + 8.0 * sc + 0.5) as i32;
+    /// Exact distance-field AA of a stroked glyph: coverage = max over capsule segments.
+    fn glyph(&mut self, path: &str, adv: f32, ox: f32, oy: f32, sc: f32, c: Argb) {
+        let mut segs: Vec<[f32; 4]> = Vec::with_capacity(24);
+        font::flatten(path, if sc > 3.0 { 12.0 } else { 20.0 }, &mut segs);
+        let hw = maxf(0.39 * sc, 0.55); // half stroke width in px
+        let bx0 = floorf(ox - hw - 1.0) as i32;
+        let by0 = floorf(oy - hw - 1.0) as i32;
+        let bx1 = ceilf(ox + (adv + 0.8) * sc + hw + 1.0) as i32;
+        let by1 = ceilf(oy + 9.0 * sc + hw + 1.0) as i32;
         let (cx0, cy0, cx1, cy1) = (self.clip.x0, self.clip.y0, self.clip.x1, self.clip.y1);
-        let inv = 1.0 / sc;
-        for py in by0.max(cy0)..by1.min(cy1) {
-            let gy = ((py as f32 + 0.5) - y) * inv - 0.5;
-            let j0 = floorf(gy) as i32;
-            let fy = gy - j0 as f32;
-            for px in bx0.max(cx0)..bx1.min(cx1) {
-                let gx = ((px as f32 + 0.5) - x) * inv - 0.5;
-                let i0 = floorf(gx) as i32;
-                let fx = gx - i0 as f32;
-                let v00 = font::bit(g, i0, j0);
-                let v10 = font::bit(g, i0 + 1, j0);
-                let v01 = font::bit(g, i0, j0 + 1);
-                let v11 = font::bit(g, i0 + 1, j0 + 1);
-                let v = lerp(lerp(v00, v10, fx), lerp(v01, v11, fx), fy);
-                if v > 0.2 {
-                    // sharpen: wider cells at large scales get crisp edges, small stay soft
-                    let edge = clampf(0.25 + 0.2 / maxf(sc, 0.5), 0.25, 0.45);
-                    let cov = smoothstep(edge - 0.18, edge + 0.18, v);
-                    if cov > 0.0 {
-                        self.put(px, py, c, cov);
+        if bx1 <= cx0 || bx0 >= cx1 || by1 <= cy0 || by0 >= cy1 {
+            return;
+        }
+        let w = (bx1 - bx0).max(1) as usize;
+        let h = (by1 - by0).max(1) as usize;
+        let mut cov = vec![0.0f32; w * h];
+        for sg in &segs {
+            let (ax, ay, bx, by) = (ox + sg[0] * sc, oy + sg[1] * sc, ox + sg[2] * sc, oy + sg[3] * sc);
+            let (dx, dy) = (bx - ax, by - ay);
+            let l2 = dx * dx + dy * dy;
+            let x0 = (floorf(minf(ax, bx) - hw - 1.0) as i32).max(bx0);
+            let x1 = (ceilf(maxf(ax, bx) + hw + 1.0) as i32).min(bx1);
+            let y0 = (floorf(minf(ay, by) - hw - 1.0) as i32).max(by0);
+            let y1 = (ceilf(maxf(ay, by) + hw + 1.0) as i32).min(by1);
+            for py in y0..y1 {
+                for px in x0..x1 {
+                    let (qx, qy) = (px as f32 + 0.5 - ax, py as f32 + 0.5 - ay);
+                    let t = if l2 > 1e-6 { clampf((qx * dx + qy * dy) / l2, 0.0, 1.0) } else { 0.0 };
+                    let (ex, ey) = (qx - dx * t, qy - dy * t);
+                    let d = sqrtf(ex * ex + ey * ey);
+                    let v = clampf(hw + 0.5 - d, 0.0, 1.0);
+                    let i = (py - by0) as usize * w + (px - bx0) as usize;
+                    if v > cov[i] {
+                        cov[i] = v;
                     }
+                }
+            }
+        }
+        for py in by0.max(cy0)..by1.min(cy1) {
+            for px in bx0.max(cx0)..bx1.min(cx1) {
+                let v = cov[(py - by0) as usize * w + (px - bx0) as usize];
+                if v > 0.0 {
+                    self.put(px, py, c, v);
                 }
             }
         }
@@ -497,6 +600,13 @@ impl Surface {
 
     /// Scaled blit with 4-tap filtering and rounded-corner mask.
     pub fn blit_scaled(&mut self, src: &Surface, dx: f32, dy: f32, dw: f32, dh: f32, radius: f32, alpha: f32) {
+        if self.k != 1.0 {
+            let k = self.k;
+            self.k = 1.0;
+            self.blit_scaled(src, dx * k, dy * k, dw * k, dh * k, radius * k, alpha);
+            self.k = k;
+            return;
+        }
         if dw < 1.0 || dh < 1.0 {
             return;
         }

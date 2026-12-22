@@ -350,7 +350,7 @@ impl App {
             ui: UiState::default(),
             imgs,
             wimgs,
-            surf: Surface::new(lw, lh),
+            surf: Surface::new_scaled(lw, lh, dp.max(0.5)),
             dp,
             dirty: true,
             repaint: true,
@@ -453,8 +453,9 @@ impl App {
         sh.pages.values().any(|s| s.page.has_focus())
     }
     pub fn resize(&mut self, lw: i32, lh: i32) {
-        if lw != self.surf.w || lh != self.surf.h {
-            self.surf = Surface::new(lw, lh);
+        let k = self.dp.max(0.5);
+        if lw != self.surf.lw() as i32 || lh != self.surf.lh() as i32 || (self.surf.k - k).abs() > 0.001 {
+            self.surf = Surface::new_scaled(lw, lh, k);
             if let Some(k) = self.interp.global("kite") {
                 let sz = k.get("size");
                 sz.set("w", Value::Num(lw as f64));
@@ -560,7 +561,7 @@ impl App {
         };
         self.flush_logs();
         if let Some(mut root) = build(&view, &self.th, 0, 0, 0) {
-            layout(&mut root, 0.0, 0.0, self.surf.w as f32, self.surf.h as f32, &mut self.imgs);
+            layout(&mut root, 0.0, 0.0, self.surf.lw(), self.surf.lh(), &mut self.imgs);
             let mut rects = Vec::new();
             collect_web(&root, &mut rects);
             for (id, r) in rects {
@@ -582,7 +583,7 @@ impl App {
     }
 
     pub fn paint(&mut self) {
-        let (w, h) = (self.surf.w as f32, self.surf.h as f32);
+        let (w, h) = (self.surf.lw(), self.surf.lh());
         let bgp = self.th.background(w, h);
         self.surf.rrect(0.0, 0.0, w, h, 0.0, bgp);
         let th = self.th;
@@ -1135,7 +1136,7 @@ impl App {
             kite.borrow_mut().insert("id".into(), Value::str(&m.id));
             kite.borrow_mut().insert("version".into(), Value::str("1.0"));
             kite.borrow_mut().insert("dp".into(), num(self.dp as f64));
-            let (lw, lh) = (self.surf.w as f64, self.surf.h as f64);
+            let (lw, lh) = (floorf(self.surf.lw() + 0.5) as f64, floorf(self.surf.lh() + 0.5) as f64);
             let size = Value::obj_from(vec![("w", num(lw)), ("h", num(lh))]);
             kite.borrow_mut().insert("size".into(), size);
             let t = Value::obj_from(vec![

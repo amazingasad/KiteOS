@@ -21,6 +21,8 @@ extern int32_t kite_http_next(Instance *p, uint32_t *id_out, uint8_t *buf, int32
 extern void kite_http_done(Instance *p, uint32_t id, const uint8_t *data, int32_t len, int32_t ok);
 extern void kite_set_online(Instance *p, int32_t online);
 extern void kite_set_battery(Instance *p, int32_t pct, int32_t charging);
+extern void kite_set_insets(Instance *p, float top, float right, float bottom, float left);
+extern void kite_set_density(Instance *p, float density);
 extern void kite_flush(Instance *p);
 extern int32_t kite_storage_size(Instance *p);
 extern int32_t kite_storage_copy(Instance *p, uint8_t *out, int32_t cap);
@@ -146,6 +148,8 @@ void J(nativeHttpDone)(JNIEnv *env, jobject self, jlong h, jint id, jbyteArray d
 
 void J(nativeSetOnline)(JNIEnv *env, jobject self, jlong h, jboolean on) { (void)env; (void)self; kite_set_online(P(h), on ? 1 : 0); }
 void J(nativeSetBattery)(JNIEnv *env, jobject self, jlong h, jint pct, jboolean chg) { (void)env; (void)self; kite_set_battery(P(h), pct, chg ? 1 : 0); }
+void J(nativeSetInsets)(JNIEnv *env, jobject self, jlong h, jfloat t, jfloat r, jfloat b, jfloat l) { (void)env; (void)self; kite_set_insets(P(h), t, r, b, l); }
+void J(nativeSetDensity)(JNIEnv *env, jobject self, jlong h, jfloat d) { (void)env; (void)self; kite_set_density(P(h), d); }
 void J(nativeFlush)(JNIEnv *env, jobject self, jlong h) { (void)env; (void)self; kite_flush(P(h)); }
 
 /* Pending user-data snapshot, or null when nothing new. */

@@ -2,7 +2,10 @@
 
 Update this file and the README (feature list, screenshots, limitations) with every OS change.
 
-## Unreleased
+## Unreleased (v2.1 in progress)
+- Full-screen shell: safe-area insets (cutout/notch, side cutouts in landscape, bottom bar), host-reported density (`kite_set_density`) and a Settings display-size scale (`ui_scale`, 60-200 %). No fixed aspect ratio: the OS lays out for whatever display it is given.
+- Crisp rendering: the 5x8 bitmap font is replaced by a vector stroke font ("Kite Sans", exact distance-field anti-aliasing). Apps now render at physical resolution (`Surface::k` logical-to-pixel scale) instead of being up-scaled from a logical-size bitmap, so text, icons and shapes stay sharp at any density.
+- KiteRunner: no more Passport frame. The OS runs edge-to-edge at the phone's native pixel size (or a 75 % / 50 % render scale, or fixed profiles: Phone HD+/FHD+, Compact, Tablet, Square), immersive system bars, cutout insets passed to the OS, hardware keyboard bridge, FPS overlay, rotate; controls live behind a small handle in the bottom safe area.
 - Fix: KiteRunner now accepts re-compressed (DEFLATE) ROM ZIPs and ZIPs that wrap the ROM ZIP (the GitHub Actions artifact download), instead of "only stored entries are supported".
 - Fix: KiteRunner crashed when picking a ROM because libkitejni.so depended on a build-machine path; the engine now has a proper SONAME. Import errors are shown instead of crashing.
 - Releases: ci-release now publishes ROM ZIPs, Magisk module and APKs to GitHub Releases on every push to main (rolling `latest`) and on `v*` tags.

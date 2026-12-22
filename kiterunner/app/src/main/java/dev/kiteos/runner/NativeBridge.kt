@@ -21,6 +21,8 @@ object NativeBridge {
     @JvmStatic external fun nativeHttpDone(h: Long, id: Int, data: ByteArray?, ok: Boolean)
     @JvmStatic external fun nativeSetOnline(h: Long, on: Boolean)
     @JvmStatic external fun nativeSetBattery(h: Long, pct: Int, charging: Boolean)
+    @JvmStatic external fun nativeSetInsets(h: Long, top: Float, right: Float, bottom: Float, left: Float)
+    @JvmStatic external fun nativeSetDensity(h: Long, density: Float)
     @JvmStatic external fun nativeFlush(h: Long)
     @JvmStatic external fun nativeStorage(h: Long): ByteArray?
     @JvmStatic external fun nativeTakeLog(h: Long): ByteArray?

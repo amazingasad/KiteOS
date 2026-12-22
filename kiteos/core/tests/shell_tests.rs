@@ -268,3 +268,54 @@ fn passport_and_phone_sizes() {
         assert!(r.distinct_colors() > 10, "{}x{}", w, h);
     }
 }
+
+#[test]
+fn full_screen_phone_with_cutout_and_density() {
+    let mut r = Rig::new(1080, 2400);
+    r.sys.set_density(2.75);
+    r.sys.set_insets(84.0, 0.0, 0.0, 0.0);
+    r.run(90);
+    assert!((r.sys.dp - 2.75).abs() < 0.2, "density follows the host, got {}", r.sys.dp);
+    assert!(r.sys.app_rect().y >= 84.0 + 26.0 * r.sys.dp - 1.0, "apps start below cutout + status bar");
+    r.unlock();
+    r.png("home-phone.png");
+    r.sys.launch("settings", "", None);
+    r.run(60);
+    r.png("settings-phone.png");
+    assert!(r.distinct_colors() > 10);
+    // landscape with side cutout
+    let mut l = Rig::new(2400, 1080);
+    l.sys.set_density(2.75);
+    l.sys.set_insets(0.0, 0.0, 0.0, 84.0);
+    l.run(60);
+    assert!((l.sys.app_rect().x - 84.0).abs() < 0.5);
+    assert!((l.sys.app_rect().w - (2400.0 - 84.0)).abs() < 0.5);
+}
+
+#[test]
+fn font_specimen() {
+    let mut s = Surface::new(1100, 520);
+    s.clear(0xFF12131F);
+    let lines = [
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+        "abcdefghijklmnopqrstuvwxyz",
+        "0123456789 !?@#$%&*()[]{}<>",
+        "+-=/\\_|~^`'\",.:; \u{2022} \u{2026} \u{00b0} \u{00d7}",
+        "The quick brown fox jumps over the lazy dog",
+    ];
+    let mut y = 10.0;
+    for (i, l) in lines.iter().enumerate() {
+        s.text(l, 12.0, y, 44.0, 0xFFF2F3FA);
+        if i == 4 {
+            let mut yy = y + 60.0;
+            for sz in [11.0, 14.0, 17.0, 22.0, 30.0] {
+                s.text("Settings  Display  Wi-Fi 12:45 Hello, KiteOS 2048", 12.0, yy, sz, 0xFFE8E9F5);
+                yy += sz + 8.0;
+            }
+        }
+        y += 62.0;
+    }
+    let dir = root().join("build/shots");
+    std::fs::create_dir_all(&dir).ok();
+    std::fs::write(dir.join("font.png"), encode_png(1100, 520, &s.px)).unwrap();
+}

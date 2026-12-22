@@ -2,6 +2,8 @@
 package dev.kiteos.runner
 
 import android.app.Application
+import android.content.Context
+import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -14,6 +16,20 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import java.io.File
 import java.util.concurrent.Executors
+
+/** A selectable virtual device. fixedW == 0 means "match this phone's screen" scaled by [scale]. */
+data class Preset(val id: String, val label: String, val note: String, val fixedW: Int, val fixedH: Int, val density: Float, val scale: Float)
+
+val PRESETS = listOf(
+    Preset("native", "Native — this screen", "Pixel-exact, full screen", 0, 0, 0f, 1f),
+    Preset("native75", "Balanced — 75% render", "Sharp enough, lighter on the CPU", 0, 0, 0f, 0.75f),
+    Preset("native50", "Fast — 50% render", "For older phones", 0, 0, 0f, 0.5f),
+    Preset("phone-hd", "Phone HD+ 720×1600", "2.0× density, letterboxed", 720, 1600, 2f, 1f),
+    Preset("phone-fhd", "Phone FHD+ 1080×2400", "2.75× density, letterboxed", 1080, 2400, 2.75f, 1f),
+    Preset("compact", "Compact 480×854", "1.5× density, small-phone layout", 480, 854, 1.5f, 1f),
+    Preset("tablet", "Tablet 1600×2560", "2.0× density, letterboxed", 1600, 2560, 2f, 1f),
+    Preset("square", "Square 720×720", "Legacy Passport-shaped display", 720, 720, 2f, 1f),
+)
 
 class RunnerViewModel(app: Application) : AndroidViewModel(app), EngineSink {
     private val main = Handler(Looper.getMainLooper())
@@ -34,6 +50,87 @@ class RunnerViewModel(app: Application) : AndroidViewModel(app), EngineSink {
     val logs = mutableStateListOf<String>()
 
     private var autoPaused = false
+    private val prefs = app.getSharedPreferences("kiterunner", Context.MODE_PRIVATE)
+    var profileId by mutableStateOf(prefs.getString("profile", "native") ?: "native"); private set
+    var showFps by mutableStateOf(prefs.getBoolean("fps", false)); private set
+    var activeProfile by mutableStateOf<DeviceProfile?>(null); private set
+    var orientation by mutableIntStateOf(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED); private set
+    private var vpW = 0
+    private var vpH = 0
+    private var vpIns = DisplayInsets()
+    private var pending: Pair<ByteArray, ByteArray?>? = null
+
+    fun chooseProfile(id: String) {
+        profileId = id
+        prefs.edit().putString("profile", id).apply()
+        if (showRunner && runState != RunState.OFF) restartWithProfile()
+    }
+
+    fun toggleFps() {
+        showFps = !showFps
+        prefs.edit().putBoolean("fps", showFps).apply()
+    }
+
+    /** Swap portrait/landscape; the OS is rebooted (user data kept) at the new size. */
+    fun rotate() {
+        orientation = if (vpW > vpH) ActivityInfo.SCREEN_ORIENTATION_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+    }
+
+    private fun preset(): Preset = PRESETS.firstOrNull { it.id == profileId } ?: PRESETS[0]
+
+    private fun resolveProfile(): DeviceProfile {
+        val pr = preset()
+        val dm = getApplication<Application>().resources.displayMetrics
+        val land = if (vpW > 0) vpW > vpH else dm.widthPixels > dm.heightPixels
+        return if (pr.fixedW == 0) {
+            val w = maxOf((vpW * pr.scale).toInt(), 240)
+            val h = maxOf((vpH * pr.scale).toInt(), 240)
+            DeviceProfile(pr.id, pr.label, w, h, dm.density * pr.scale, native = true)
+        } else {
+            val lo = minOf(pr.fixedW, pr.fixedH)
+            val hi = maxOf(pr.fixedW, pr.fixedH)
+            DeviceProfile(pr.id, pr.label, if (land) hi else lo, if (land) lo else hi, pr.density)
+        }
+    }
+
+    private fun insetsFor(p: DeviceProfile): DisplayInsets {
+        if (!p.native) return DisplayInsets()
+        val k = preset().scale
+        return DisplayInsets(vpIns.top * k, vpIns.right * k, vpIns.bottom * k, vpIns.left * k)
+    }
+
+    /** Called by the runner screen whenever the full-screen viewport or its cutout insets change. */
+    fun onViewport(w: Int, h: Int, ins: DisplayInsets) {
+        if (w <= 0 || h <= 0) return
+        val orientationChanged = (vpW > vpH) != (w > h) && vpW > 0
+        vpW = w
+        vpH = h
+        vpIns = ins
+        if (pending != null) {
+            startPending()
+        } else if (showRunner && runState != RunState.OFF) {
+            val cur = activeProfile
+            if (orientationChanged && cur != null && (cur.w > cur.h) != (w > h)) restartWithProfile()
+            else cur?.let { engine.setInsets(insetsFor(it)) }
+        }
+    }
+
+    private fun startPending() {
+        val p = pending ?: return
+        if (vpW <= 0) return
+        pending = null
+        val prof = resolveProfile()
+        activeProfile = prof
+        orientation = if (prof.w > prof.h) ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        engine.boot(p.first, p.second, prof, insetsFor(prof))
+    }
+
+    private fun restartWithProfile() {
+        val prof = resolveProfile()
+        activeProfile = prof
+        orientation = if (prof.w > prof.h) ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        engine.restart(prof, insetsFor(prof))
+    }
 
     init {
         refresh()
@@ -98,12 +195,18 @@ class RunnerViewModel(app: Application) : AndroidViewModel(app), EngineSink {
             val rom = store.load(e)
             val data = store.loadUserData(e.id)
             snapshotsRefresh(e.id)
-            engine.boot(rom, data)
+            main.post {
+                pending = Pair(rom, data)
+                startPending()
+            }
         }
     }
 
     fun closeRunner() {
         engine.shutdown()
+        pending = null
+        activeProfile = null
+        orientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         showRunner = false
     }
 
@@ -153,12 +256,12 @@ class RunnerViewModel(app: Application) : AndroidViewModel(app), EngineSink {
     fun sendHome() = engine.tapKey(0, 3)
     fun sendMenu() = engine.tapKey(0, 82)
 
-    fun handleTouch(ev: MotionEvent, w: Float, h: Float, pad: Float) {
+    fun handleTouch(ev: MotionEvent, w: Float, h: Float) {
         fun send(i: Int, phase: Int) {
-            val dw = (w - 2 * pad).coerceAtLeast(1f)
-            val dh = (h - 2 * pad).coerceAtLeast(1f)
-            val x = ((ev.getX(i) - pad) / dw * Engine.DISPLAY_W).coerceIn(0f, Engine.DISPLAY_W - 0.5f)
-            val y = ((ev.getY(i) - pad) / dh * Engine.DISPLAY_H).coerceIn(0f, Engine.DISPLAY_H - 0.5f)
+            val dw = engine.displayW
+            val dh = engine.displayH
+            val x = (ev.getX(i) / w.coerceAtLeast(1f) * dw).coerceIn(0f, dw - 0.5f)
+            val y = (ev.getY(i) / h.coerceAtLeast(1f) * dh).coerceIn(0f, dh - 0.5f)
             engine.touch(ev.getPointerId(i), x, y, phase)
         }
         when (ev.actionMasked) {

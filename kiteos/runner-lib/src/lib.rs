@@ -380,6 +380,22 @@ pub unsafe extern "C" fn kite_set_battery(p: *mut Instance, pct: i32, charging: 
     }
 }
 
+/// Safe-area insets in physical pixels of the virtual display (cutout, system bars).
+#[no_mangle]
+pub unsafe extern "C" fn kite_set_insets(p: *mut Instance, top: f32, right: f32, bottom: f32, left: f32) {
+    if let Some(i) = inst(p) {
+        i.sys.set_insets(top, right, bottom, left);
+    }
+}
+
+/// Host display density (virtual pixels per dp).
+#[no_mangle]
+pub unsafe extern "C" fn kite_set_density(p: *mut Instance, density: f32) {
+    if let Some(i) = inst(p) {
+        i.sys.set_density(density);
+    }
+}
+
 /// Force the OS to flush user data to the host now (used for snapshots).
 #[no_mangle]
 pub unsafe extern "C" fn kite_flush(p: *mut Instance) {

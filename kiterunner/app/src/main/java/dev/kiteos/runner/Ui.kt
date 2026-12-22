@@ -1,4 +1,4 @@
-// Role: Jetpack Compose UI — ROM library screen, Passport-style device skin with working keyboard, host controls, log console.
+// Role: Jetpack Compose UI — ROM library screen, full-screen virtual device, device profiles menu, host controls, log console.
 @file:OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 
 package dev.kiteos.runner
@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -34,6 +36,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -62,6 +65,7 @@ import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -69,6 +73,9 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -101,7 +108,7 @@ fun KiteTheme(content: @Composable () -> Unit) {
 @Composable
 fun KiteApp(vm: RunnerViewModel) {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) vm.importUri(uri) }
-    Box(Modifier.fillMaxSize().background(Ink).systemBarsPadding()) {
+    Box(Modifier.fillMaxSize().background(if (vm.showRunner) Color.Black else Ink).then(if (vm.showRunner) Modifier else Modifier.systemBarsPadding())) {
         if (vm.showRunner) RunnerScreen(vm) else HomeScreen(vm) { picker.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) }
         vm.notice?.let { n ->
             Card(
@@ -121,7 +128,7 @@ fun HomeScreen(vm: RunnerViewModel, onPick: () -> Unit) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Text("KiteRunner", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Kite)
-            Text("Runs the KiteOS ROM ZIP on a virtual Passport-style device.", color = Soft, fontSize = 14.sp)
+            Text("A universal virtual device for KiteOS: pick a ROM, pick a screen profile, boot full-screen.", color = Soft, fontSize = 14.sp)
         }
         item {
             Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(22.dp)) {
@@ -193,14 +200,23 @@ private fun RomCard(vm: RunnerViewModel, e: RomEntry) {
 
 // =============================================================== runner
 
+/** Full-screen virtual device. The OS draws edge to edge; host controls live behind a small handle. */
 @Composable
 fun RunnerScreen(vm: RunnerViewModel) {
     val ctx = LocalContext.current
+    val activity = ctx as? android.app.Activity
     DisposableEffect(Unit) {
-        val w = (ctx as? android.app.Activity)?.window
+        val w = activity?.window
         w?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        onDispose { w?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+        val ctl = w?.let { WindowCompat.getInsetsController(it, it.decorView) }
+        ctl?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        ctl?.hide(WindowInsetsCompat.Type.systemBars())
+        onDispose {
+            w?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            ctl?.show(WindowInsetsCompat.Type.systemBars())
+        }
     }
+    LaunchedEffect(vm.orientation) { activity?.requestedOrientation = vm.orientation }
     val owner = LocalLifecycleOwner.current
     DisposableEffect(owner) {
         val obs = LifecycleEventObserver { _, ev ->
@@ -212,33 +228,106 @@ fun RunnerScreen(vm: RunnerViewModel) {
     }
     BackHandler { vm.sendBack() }
 
+    var menu by remember { mutableStateOf(false) }
     var snapDialog by remember { mutableStateOf(false) }
+    var vp by remember { mutableStateOf(IntSize.Zero) }
+    val density = LocalDensity.current
+    val layout = LocalLayoutDirection.current
+    val cut = WindowInsets.displayCutout
+    val ins = DisplayInsets(
+        cut.getTop(density).toFloat(),
+        cut.getRight(density, layout).toFloat(),
+        cut.getBottom(density).toFloat(),
+        cut.getLeft(density, layout).toFloat(),
+    )
+    LaunchedEffect(vp, ins) { if (vp.width > 0) vm.onViewport(vp.width, vp.height, ins) }
 
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val availW = maxWidth
-        val availH = maxHeight
-        val landscape = availW > availH
-        if (landscape) {
-            Row(Modifier.fillMaxSize().padding(8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                val skinW = minOf(availW * 0.5f, (availH - 16.dp) / 1.62f)
-                PassportSkin(vm, Modifier.width(skinW))
-                Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    StatusLine(vm)
-                    Controls(vm, onSnap = { snapDialog = true })
-                    Box(Modifier.weight(1f)) { Console(vm) }
-                }
-            }
-        } else {
-            Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                StatusLine(vm)
-                val skinW = minOf(availW - 16.dp, (availH - 150.dp) / 1.62f)
-                PassportSkin(vm, Modifier.width(skinW))
-                Controls(vm, onSnap = { snapDialog = true })
-                if (vm.showConsole) Box(Modifier.weight(1f).fillMaxWidth()) { Console(vm) }
-            }
+    Box(Modifier.fillMaxSize().background(Color.Black).onSizeChanged { vp = it }, contentAlignment = Alignment.Center) {
+        val prof = vm.activeProfile
+        val ratio = if (prof != null) prof.w.toFloat() / prof.h else if (vp.height > 0) vp.width.toFloat() / vp.height else 1f
+        DisplayView(vm, Modifier.aspectRatio(ratio))
+        if (vm.showFps && vm.runState == RunState.RUNNING) {
+            Text(
+                "${vm.fps} fps",
+                Modifier.align(Alignment.BottomStart).padding(6.dp).background(Color(0x99000000), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
+                color = Color.White, fontSize = 10.sp, fontFamily = FontFamily.Monospace,
+            )
         }
+        if (vm.runState != RunState.RUNNING) {
+            Text(vm.statusMessage.ifEmpty { vm.runState.name.lowercase() }, color = Soft, fontSize = 14.sp, modifier = Modifier.align(Alignment.Center).padding(24.dp), textAlign = TextAlign.Center)
+        }
+        // Host-controls handle, parked in the bottom-centre safe area.
+        Box(
+            Modifier.align(Alignment.BottomEnd).padding(end = 10.dp, bottom = 3.dp).width(44.dp).height(18.dp).clickable { menu = true },
+            contentAlignment = Alignment.Center,
+        ) { Box(Modifier.width(28.dp).height(4.dp).clip(RoundedCornerShape(2.dp)).background(Color(0x66FFFFFF))) }
     }
+    if (menu) DeviceMenu(vm, onClose = { menu = false }, onSnap = { menu = false; snapDialog = true })
     if (snapDialog) SnapshotDialog(vm) { snapDialog = false }
+}
+
+@Composable
+private fun DisplayView(vm: RunnerViewModel, modifier: Modifier) {
+    var size by remember { mutableStateOf(IntSize.Zero) }
+    Box(
+        modifier
+            .onSizeChanged { size = it }
+            .pointerInteropFilter { ev ->
+                vm.handleTouch(ev, size.width.toFloat(), size.height.toFloat())
+                true
+            },
+    ) {
+        AndroidView(
+            factory = { c ->
+                SurfaceView(c).also { sv ->
+                    sv.holder.addCallback(object : SurfaceHolder.Callback {
+                        override fun surfaceCreated(holder: SurfaceHolder) = vm.engine.attach(holder)
+                        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = vm.engine.attach(holder)
+                        override fun surfaceDestroyed(holder: SurfaceHolder) = vm.engine.detach()
+                    })
+                }
+            },
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
+}
+
+@Composable
+private fun DeviceMenu(vm: RunnerViewModel, onClose: () -> Unit, onSnap: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("Virtual device") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                StatusLine(vm)
+                Controls(vm, onSnap = onSnap)
+                Text("Display profile", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp))
+                Text("Changing it reboots KiteOS at the new size (your data is kept).", fontSize = 12.sp, color = Soft)
+                PRESETS.forEach { pr ->
+                    val sel = pr.id == vm.profileId
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                            .background(if (sel) Kite.copy(alpha = 0.18f) else Color.Transparent)
+                            .clickable { vm.chooseProfile(pr.id) }.padding(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(pr.label, fontSize = 13.sp)
+                            Text(pr.note, fontSize = 11.sp, color = Soft)
+                        }
+                        if (sel) Text("●", color = Kite)
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                    OutlinedButton(onClick = { vm.rotate(); onClose() }) { Text("Rotate") }
+                    OutlinedButton(onClick = { vm.toggleFps() }) { Text(if (vm.showFps) "Hide FPS" else "Show FPS") }
+                    OutlinedButton(onClick = { vm.showConsole = !vm.showConsole }) { Text(if (vm.showConsole) "Hide log" else "Log") }
+                }
+                if (vm.showConsole) Box(Modifier.fillMaxWidth().height(180.dp)) { Console(vm) }
+            }
+        },
+        confirmButton = { TextButton(onClick = onClose) { Text("Close") } },
+    )
 }
 
 @Composable
@@ -251,8 +340,9 @@ private fun StatusLine(vm: RunnerViewModel) {
             else -> Soft
         }
         Box(Modifier.width(10.dp).height(10.dp).clip(CircleShape).background(c))
+        val p = vm.activeProfile
         Text(
-            "KiteOS ${vm.current?.info?.version ?: ""} · ${vm.statusMessage.ifEmpty { vm.runState.name.lowercase() }}",
+            "KiteOS ${vm.current?.info?.version ?: ""} · ${vm.statusMessage.ifEmpty { vm.runState.name.lowercase() }}" + (if (p != null) " · ${p.w}×${p.h}" else ""),
             fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 2,
         )
         if (vm.runState == RunState.RUNNING) Text("${vm.fps} fps", fontSize = 13.sp, color = Soft, fontFamily = FontFamily.Monospace)
@@ -268,7 +358,6 @@ private fun Controls(vm: RunnerViewModel, onSnap: () -> Unit) {
         OutlinedButton(onClick = onSnap, contentPadding = pad) { Text("Snapshots") }
         OutlinedButton(onClick = { vm.engine.screenshot() }, contentPadding = pad) { Text("Screenshot") }
         OutlinedButton(onClick = { vm.engine.lock() }, contentPadding = pad) { Text("Lock") }
-        OutlinedButton(onClick = { vm.showConsole = !vm.showConsole }, contentPadding = pad) { Text(if (vm.showConsole) "Hide log" else "Log") }
         OutlinedButton(onClick = { vm.wipe() }, contentPadding = pad) { Text("Wipe data") }
         Button(onClick = { vm.closeRunner() }, contentPadding = pad) { Text("Power off") }
     }
@@ -310,126 +399,4 @@ private fun SnapshotDialog(vm: RunnerViewModel, onClose: () -> Unit) {
         },
         confirmButton = { TextButton(onClick = onClose) { Text("Close") } },
     )
-}
-
-// =============================================================== device skin
-
-private const val BEZEL_DP = 14
-
-/** Wide, square-display "Passport" body: display on top, hardware buttons, a working touch keyboard below. */
-@Composable
-fun PassportSkin(vm: RunnerViewModel, modifier: Modifier = Modifier) {
-    Column(
-        modifier
-            .clip(RoundedCornerShape(26.dp))
-            .background(Color(0xFF0B0C14))
-            .border(2.dp, Color(0xFF30334F), RoundedCornerShape(26.dp))
-            .padding(8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        DisplayView(vm, Modifier.fillMaxWidth().aspectRatio(1f))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-            HwButton("◀ back") { vm.sendBack() }
-            HwButton("● home") { vm.sendHome() }
-            HwButton("≡ menu") { vm.sendMenu() }
-        }
-        PassportKeyboard(vm, Modifier.fillMaxWidth().aspectRatio(10f / 4.4f))
-    }
-}
-
-@Composable
-private fun HwButton(label: String, onClick: () -> Unit) {
-    Box(
-        Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF1B1C2E)).clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 6.dp),
-        contentAlignment = Alignment.Center,
-    ) { Text(label, fontSize = 12.sp, color = Soft) }
-}
-
-@Composable
-private fun DisplayView(vm: RunnerViewModel, modifier: Modifier) {
-    val padPx = with(LocalDensity.current) { BEZEL_DP.dp.toPx() }
-    var size by remember { mutableStateOf(IntSize.Zero) }
-    Box(
-        modifier
-            .background(Color(0xFF05060B))
-            .onSizeChanged { size = it }
-            // The touch area includes the bezel so edge swipes can start "off screen", like a real edge-gesture device.
-            .pointerInteropFilter { ev ->
-                vm.handleTouch(ev, size.width.toFloat(), size.height.toFloat(), padPx)
-                true
-            },
-    ) {
-        AndroidView(
-            factory = { c ->
-                SurfaceView(c).also { sv ->
-                    sv.holder.addCallback(object : SurfaceHolder.Callback {
-                        override fun surfaceCreated(holder: SurfaceHolder) = vm.engine.attach(holder)
-                        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = vm.engine.attach(holder)
-                        override fun surfaceDestroyed(holder: SurfaceHolder) = vm.engine.detach()
-                    })
-                }
-            },
-            modifier = Modifier.fillMaxSize().padding(BEZEL_DP.dp),
-        )
-    }
-}
-
-private val ROWS = listOf("qwertyuiop", "asdfghjkl", "zxcvbnm")
-
-/** Touch keyboard. Typing sends Unicode; swipe left = backspace, swipe right = space (Passport keyboard gestures). */
-@Composable
-private fun PassportKeyboard(vm: RunnerViewModel, modifier: Modifier) {
-    var shift by remember { mutableStateOf(false) }
-    fun typed(c: Char) {
-        vm.engine.tapKey(1, (if (shift) c.uppercaseChar() else c).code)
-        shift = false
-    }
-    Column(
-        modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(Color(0xFF14152A))
-            .pointerInput(Unit) {
-                var dx = 0f
-                detectDragGestures(
-                    onDragStart = { dx = 0f },
-                    onDragEnd = {
-                        if (dx < -90f) vm.engine.tapKey(0, 67)
-                        else if (dx > 90f) vm.engine.tapKey(1, ' '.code)
-                    },
-                    onDrag = { change, amount ->
-                        dx += amount.x
-                        change.consume()
-                    },
-                )
-            }
-            .padding(3.dp),
-    ) {
-        ROWS.forEachIndexed { i, row ->
-            Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.Center) {
-                if (i == 2) Key(if (shift) "⇧" else "⇪", 1.4f, Kite.copy(alpha = if (shift) 0.9f else 0.25f)) { shift = !shift }
-                row.forEach { c -> Key((if (shift) c.uppercaseChar() else c).toString(), 1f) { typed(c) } }
-                if (i == 2) Key("⌫", 1.4f) { vm.engine.tapKey(0, 67) }
-            }
-        }
-        Row(Modifier.fillMaxWidth().weight(1f)) {
-            Key(",", 1f) { vm.engine.tapKey(1, ','.code) }
-            Key("space", 5f) { vm.engine.tapKey(1, ' '.code) }
-            Key(".", 1f) { vm.engine.tapKey(1, '.'.code) }
-            Key("↵", 1.6f, Kite.copy(alpha = 0.35f)) { vm.engine.tapKey(0, 66) }
-        }
-    }
-}
-
-@Composable
-private fun androidx.compose.foundation.layout.RowScope.Key(label: String, weight: Float, bg: Color = Color(0xFF26283F), onClick: () -> Unit) {
-    Box(
-        Modifier
-            .weight(weight)
-            .fillMaxHeight()
-            .padding(2.dp)
-            .clip(RoundedCornerShape(9.dp))
-            .background(bg)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) { Text(label, fontSize = 14.sp, textAlign = TextAlign.Center, color = Color(0xFFE8E9F5)) }
 }

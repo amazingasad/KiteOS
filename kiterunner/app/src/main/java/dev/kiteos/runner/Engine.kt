@@ -26,6 +26,14 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
 
+/** A virtual display: pixel size plus density (virtual px per dp). One profile = one "device". */
+data class DeviceProfile(val id: String, val label: String, val w: Int, val h: Int, val density: Float, val native: Boolean = false) {
+    val landscape get() = w > h
+}
+
+/** Safe-area insets in virtual-display pixels: cutout, system bars. */
+data class DisplayInsets(val top: Float = 0f, val right: Float = 0f, val bottom: Float = 0f, val left: Float = 0f)
+
 enum class RunState { OFF, BOOTING, RUNNING, PAUSED, ERROR }
 
 interface EngineSink {
@@ -39,8 +47,6 @@ interface EngineSink {
 
 class Engine(private val ctx: Context, private val sink: EngineSink) {
     companion object {
-        const val DISPLAY_W = 720
-        const val DISPLAY_H = 720
         const val PHASE_DOWN = 0
         const val PHASE_MOVE = 1
         const val PHASE_UP = 2
@@ -70,6 +76,11 @@ class Engine(private val ctx: Context, private val sink: EngineSink) {
     private var audioLen = 0
     private var redraw = true
     private var online = true
+    private var profile = DeviceProfile("fit", "Fit screen", 720, 1280, 2f)
+    private var insets = DisplayInsets()
+
+    @Volatile var displayW = 720; private set
+    @Volatile var displayH = 1280; private set
 
     // --- surface (set from UI thread)
     private val surfaceLock = Any()
@@ -90,7 +101,29 @@ class Engine(private val ctx: Context, private val sink: EngineSink) {
         synchronized(surfaceLock) { holder = null }
     }
 
-    fun boot(romBytes: ByteArray, userData: ByteArray?) = h.post { bootInternal(romBytes, userData) }
+    fun boot(romBytes: ByteArray, userData: ByteArray?, p: DeviceProfile, ins: DisplayInsets) = h.post {
+        profile = p
+        insets = ins
+        bootInternal(romBytes, userData)
+    }
+
+    /** Reboot at a new virtual-display size, keeping user data. */
+    fun restart(p: DeviceProfile, ins: DisplayInsets) = h.post {
+        val r = rom ?: return@post
+        flushUserData()
+        profile = p
+        insets = ins
+        bootInternal(r, lastStorage)
+    }
+
+    /** Live update from the host (rotation, cutout change). Cheap; no reboot. */
+    fun setInsets(ins: DisplayInsets) = h.post {
+        insets = ins
+        if (handle != 0L) {
+            NativeBridge.nativeSetInsets(handle, ins.top, ins.right, ins.bottom, ins.left)
+            redraw = true
+        }
+    }
 
     fun pause() = h.post {
         if (state == RunState.RUNNING) {
@@ -174,7 +207,7 @@ class Engine(private val ctx: Context, private val sink: EngineSink) {
         rom = romBytes
         lastStorage = userData
         online = isOnline()
-        val hd = NativeBridge.nativeCreate(romBytes, DISPLAY_W, DISPLAY_H, userData, online)
+        val hd = NativeBridge.nativeCreate(romBytes, profile.w, profile.h, userData, online)
         if (hd == 0L) {
             val e = String(NativeBridge.nativeLastError(), Charsets.UTF_8)
             state = RunState.ERROR
@@ -182,7 +215,11 @@ class Engine(private val ctx: Context, private val sink: EngineSink) {
             return
         }
         handle = hd
-        bitmap = Bitmap.createBitmap(DISPLAY_W, DISPLAY_H, Bitmap.Config.ARGB_8888)
+        displayW = profile.w
+        displayH = profile.h
+        NativeBridge.nativeSetDensity(hd, profile.density)
+        NativeBridge.nativeSetInsets(hd, insets.top, insets.right, insets.bottom, insets.left)
+        bitmap = Bitmap.createBitmap(profile.w, profile.h, Bitmap.Config.ARGB_8888)
         base = SystemClock.elapsedRealtime()
         frameNo = 0
         presented = 0
@@ -191,7 +228,7 @@ class Engine(private val ctx: Context, private val sink: EngineSink) {
         startAudio()
         state = RunState.RUNNING
         sink.onState(state, "Running")
-        sink.onLog("[runner] KiteOS booted on virtual device ${DISPLAY_W}x${DISPLAY_H}\n")
+        sink.onLog("[runner] KiteOS booted on virtual device ${profile.w}x${profile.h} @${profile.density}x (${profile.label})\n")
         choreographer.postFrameCallback(frameCb)
     }
 

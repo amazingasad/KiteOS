@@ -59,6 +59,12 @@ pub struct System {
     pub w: i32,
     pub h: i32,
     pub dp: f32,
+    /// Safe-area insets in physical px: top, right, bottom, left.
+    pub insets: [f32; 4],
+    /// Host-reported density (px per dp); 0 = derive from the display size.
+    native_density: f32,
+    /// User display-size scale from Settings (percent).
+    ui_scale: f32,
     pub screen: Surface,
     home_surf: Surface,
     lw: i32,
@@ -179,6 +185,9 @@ impl System {
             w,
             h,
             dp,
+            insets: [0.0; 4],
+            native_density: 0.0,
+            ui_scale: 100.0,
             screen: Surface::new(w, h),
             home_surf: Surface::new(w, h),
             lw,
@@ -234,19 +243,59 @@ impl System {
     fn d(&self, v: f32) -> f32 {
         v * self.dp
     }
-    fn sbh(&self) -> f32 {
+    /// Height of the status bar content band.
+    fn sbc(&self) -> f32 {
         26.0 * self.dp
+    }
+    /// Status bar height including the top safe-area inset (cutout / notch).
+    fn sbh(&self) -> f32 {
+        self.insets[0] + self.sbc()
+    }
+    /// Safe-area aware width available to an app and its left offset.
+    fn app_x(&self) -> f32 {
+        self.insets[3]
+    }
+    fn app_w(&self) -> f32 {
+        (self.w as f32 - self.insets[1] - self.insets[3]).max(8.0)
+    }
+    /// Host tells the shell about cutouts and system bars (physical px).
+    pub fn set_insets(&mut self, top: f32, right: f32, bottom: f32, left: f32) {
+        self.insets = [top.max(0.0), right.max(0.0), bottom.max(0.0), left.max(0.0)];
+        self.dirty = true;
+    }
+    /// Host-reported density: px per dp (Android `displayMetrics.density`).
+    pub fn set_density(&mut self, density: f32) {
+        self.native_density = density;
+        self.recompute_dp();
+    }
+    /// User display-size scale in percent (Settings → Display).
+    pub fn set_ui_scale(&mut self, pct: f32) {
+        self.ui_scale = clampf(pct, 60.0, 200.0);
+        self.recompute_dp();
+    }
+    fn recompute_dp(&mut self) {
+        let base = if self.native_density > 0.0 {
+            self.native_density
+        } else {
+            clampf(floorf(minf(self.w as f32, self.h as f32) / 360.0 * 4.0 + 0.5) / 4.0, 1.0, 6.0)
+        };
+        let dp = clampf(floorf(base * self.ui_scale / 100.0 * 8.0 + 0.5) / 8.0, 0.75, 8.0);
+        if (dp - self.dp).abs() > 0.001 {
+            self.dp = dp;
+            self.home_surf = Surface::new(1, 1);
+            self.dirty = true;
+        }
     }
     fn kb_h(&self) -> f32 {
         150.0 * self.dp
     }
     pub fn app_rect(&self) -> Rect {
         let kbh = self.kb_h() * self.kb.v.x;
-        rect(0.0, self.sbh(), self.w as f32, self.h as f32 - self.sbh() - kbh)
+        rect(self.app_x(), self.sbh(), self.app_w(), self.h as f32 - self.sbh() - kbh - self.insets[2])
     }
     fn logical(&self) -> (i32, i32) {
-        let lw = (self.w as f32 / self.dp) as i32;
-        let lh = ((self.h as f32 - self.sbh() - self.kb_h() * self.kb.v.target) / self.dp) as i32;
+        let lw = (self.app_w() / self.dp) as i32;
+        let lh = ((self.h as f32 - self.sbh() - self.insets[2] - self.kb_h() * self.kb.v.target) / self.dp) as i32;
         (lw.max(8), lh.max(8))
     }
 
@@ -256,6 +305,10 @@ impl System {
     }
 
     fn apply_settings(&mut self) {
+        let pct = self.sys.borrow().get_num("ui_scale", 100.0) as f32;
+        if (pct - self.ui_scale).abs() > 0.5 {
+            self.set_ui_scale(pct);
+        }
         let (dark, bright, vol, mute) = {
             let s = self.sys.borrow();
             (s.get("theme", "dark") != "light", s.get_num("brightness", 80.0), s.get_num("volume", 70.0), s.get("mute", "0") == "1")
@@ -743,6 +796,7 @@ impl System {
         let switcher = self.sw.x > 0.01;
         for (i, r) in self.apps.iter_mut().enumerate() {
             let is_fg = fgi == Some(i);
+            r.app.dp = self.dp;
             r.app.resize(lw, lh);
             let visible = (is_fg && self.appt.x > 0.001) || switcher;
             if r.app.update(now, dt, visible) && visible {
@@ -770,7 +824,7 @@ impl System {
     // ================================================================= input
     fn kb_rect(&self) -> Rect {
         let kh = self.kb_h();
-        rect(0.0, self.h as f32 - kh * self.kb.v.x, self.w as f32, kh)
+        rect(self.app_x(), self.h as f32 - self.insets[2] - kh * self.kb.v.x, self.app_w(), kh)
     }
 
     fn touch(&mut self, t: TouchEvent) {
@@ -986,16 +1040,16 @@ impl System {
         if self.appt.x < 0.9 {
             return;
         }
-        let (dp, sb) = (self.dp, self.sbh());
+        let (dp, sb, ax) = (self.dp, self.sbh(), self.app_x());
         let m = match g {
-            Gesture::Down { x, y } => Gesture::Down { x: x / dp, y: (y - sb) / dp },
-            Gesture::Tap { x, y } => Gesture::Tap { x: x / dp, y: (y - sb) / dp },
-            Gesture::DoubleTap { x, y } => Gesture::DoubleTap { x: x / dp, y: (y - sb) / dp },
-            Gesture::LongPress { x, y } => Gesture::LongPress { x: x / dp, y: (y - sb) / dp },
-            Gesture::PanBegin { x, y } => Gesture::PanBegin { x: x / dp, y: (y - sb) / dp },
-            Gesture::Pan { x, y, dx, dy, vx, vy } => Gesture::Pan { x: x / dp, y: (y - sb) / dp, dx: dx / dp, dy: dy / dp, vx: vx / dp, vy: vy / dp },
-            Gesture::PanEnd { x, y, vx, vy } => Gesture::PanEnd { x: x / dp, y: (y - sb) / dp, vx: vx / dp, vy: vy / dp },
-            Gesture::Pinch { cx, cy, scale, dscale, pdx, pdy } => Gesture::Pinch { cx: cx / dp, cy: (cy - sb) / dp, scale, dscale, pdx: pdx / dp, pdy: pdy / dp },
+            Gesture::Down { x, y } => Gesture::Down { x: (x - ax) / dp, y: (y - sb) / dp },
+            Gesture::Tap { x, y } => Gesture::Tap { x: (x - ax) / dp, y: (y - sb) / dp },
+            Gesture::DoubleTap { x, y } => Gesture::DoubleTap { x: (x - ax) / dp, y: (y - sb) / dp },
+            Gesture::LongPress { x, y } => Gesture::LongPress { x: (x - ax) / dp, y: (y - sb) / dp },
+            Gesture::PanBegin { x, y } => Gesture::PanBegin { x: (x - ax) / dp, y: (y - sb) / dp },
+            Gesture::Pan { x, y, dx, dy, vx, vy } => Gesture::Pan { x: (x - ax) / dp, y: (y - sb) / dp, dx: dx / dp, dy: dy / dp, vx: vx / dp, vy: vy / dp },
+            Gesture::PanEnd { x, y, vx, vy } => Gesture::PanEnd { x: (x - ax) / dp, y: (y - sb) / dp, vx: vx / dp, vy: vy / dp },
+            Gesture::Pinch { cx, cy, scale, dscale, pdx, pdy } => Gesture::Pinch { cx: (cx - ax) / dp, cy: (cy - sb) / dp, scale, dscale, pdx: pdx / dp, pdy: pdy / dp },
             other => other,
         };
         self.apps[i].app.on_gesture(&m);
@@ -1017,12 +1071,12 @@ impl System {
     // ----------------------------------------------------------------- home
     fn home_geometry(&self) -> (usize, usize, f32, f32, f32, f32) {
         // cols, rows, cell_w, cell_h, top, icon
-        let lw = self.w as f32 / self.dp;
-        let lh = self.h as f32 / self.dp;
-        let cols = if lw >= 520.0 { 5 } else { 4 };
-        let top = 122.0;
+        let lw = self.app_w() / self.dp;
+        let top = 122.0 + self.insets[0] / self.dp;
+        let lh = (self.h as f32 - self.insets[2]) / self.dp;
+        let cols = if lw >= 520.0 { 6 } else if lw >= 400.0 { 5 } else { 4 };
         let rows = (((lh - top - 30.0) / 84.0) as usize).max(2);
-        (cols, rows, self.w as f32 / cols as f32, 84.0 * self.dp, top * self.dp, 56.0 * self.dp)
+        (cols, rows, self.app_w() / cols as f32, 84.0 * self.dp, top * self.dp, 56.0 * self.dp)
     }
     fn home_pages(&self) -> usize {
         let (cols, rows, ..) = self.home_geometry();
@@ -1042,7 +1096,7 @@ impl System {
             let page = n / per;
             let k = n % per;
             let (c, r) = (k % cols, k / cols);
-            let x = page as f32 * self.w as f32 + c as f32 * cw + (cw - isz) / 2.0;
+            let x = page as f32 * self.w as f32 + self.app_x() + c as f32 * cw + (cw - isz) / 2.0;
             let y = top + r as f32 * ch;
             out.push((ai, rect(x, y, isz, isz)));
             n += 1;
@@ -1632,13 +1686,17 @@ impl System {
         let th = self.th;
         let w = self.w as f32;
         let sb = self.sbh();
+        let it = self.insets[0];
+        let sbc = self.sbc();
+        let (il, ir) = (self.insets[3], self.insets[1]);
         let in_app = self.fg.is_some() && self.appt.x > 0.5 && self.sw.x < 0.1;
         if in_app {
             g.rrect(0.0, 0.0, w, sb, 0.0, mix(th.bg0, th.bg1, 0.5));
         }
         let (hh, mm, _) = self.sbtime();
-        let ty = (sb - self.d(11.0)) / 2.0;
-        g.text(&format!("{:02}:{:02}", hh, mm), self.d(12.0), ty, self.d(11.0), th.text);
+        let ty = it + (sbc - self.d(11.0)) / 2.0;
+        let cy = it + sbc / 2.0;
+        g.text(&format!("{:02}:{:02}", hh, mm), il + self.d(12.0), ty, self.d(11.0), th.text);
         if in_app {
             if let Some(n) = &self.last_fg {
                 ctext(g, &trunc(n, 22), w / 2.0, ty, self.d(11.0), th.subtext);
@@ -1647,20 +1705,20 @@ impl System {
         // right cluster
         let s = self.sys.borrow();
         let (lvl, chg) = s.battery;
-        let bx = w - self.d(12.0) - self.d(24.0);
-        g.rrect_stroke(bx, sb / 2.0 - self.d(5.0), self.d(22.0), self.d(10.0), self.d(3.0), 1.2, th.text);
-        g.rrect(bx + self.d(2.0), sb / 2.0 - self.d(3.0), (self.d(18.0)) * lvl as f32 / 100.0, self.d(6.0), self.d(1.5), if chg { th.ok } else if lvl < 20 { th.danger } else { th.text });
+        let bx = w - ir - self.d(12.0) - self.d(24.0);
+        g.rrect_stroke(bx, cy - self.d(5.0), self.d(22.0), self.d(10.0), self.d(3.0), 1.2, th.text);
+        g.rrect(bx + self.d(2.0), cy - self.d(3.0), (self.d(18.0)) * lvl as f32 / 100.0, self.d(6.0), self.d(1.5), if chg { th.ok } else if lvl < 20 { th.danger } else { th.text });
         let mut x = bx - self.d(16.0);
         if s.get("wifi", "1") != "0" {
-            draw_icon(g, "wifi", x, sb / 2.0, self.d(14.0), if s.net_up { th.text } else { th.subtext });
+            draw_icon(g, "wifi", x, cy, self.d(14.0), if s.net_up { th.text } else { th.subtext });
             x -= self.d(18.0);
         }
         if s.get("dnd", "0") == "1" {
-            draw_icon(g, "bell", x, sb / 2.0, self.d(13.0), th.subtext);
+            draw_icon(g, "bell", x, cy, self.d(13.0), th.subtext);
             x -= self.d(18.0);
         }
         if !s.notifs.is_empty() {
-            g.circle(x, sb / 2.0, self.d(3.5), th.accent);
+            g.circle(x, cy, self.d(3.5), th.accent);
         }
     }
 
