@@ -1,0 +1,1 @@
+{"id":"installer","name":"Installer","icon":"download","color":"#2FBF8F","entry":"main.ks","version":"2.1.0","description":"Install, update and remove apps from .kapp packages.","permissions":["fs","install"]}

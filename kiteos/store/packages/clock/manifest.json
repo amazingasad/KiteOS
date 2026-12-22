@@ -1,0 +1,1 @@
+{"id":"clock","name":"Clock","icon":"clock","color":"#6C7BFF","entry":"main.ks","version":"1.0.0","description":"Stopwatch and countdown timer.","permissions":["audio"]}

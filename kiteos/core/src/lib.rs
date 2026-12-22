@@ -16,6 +16,7 @@ pub mod input;
 pub mod math;
 pub mod media;
 pub mod net;
+pub mod pkg;
 pub mod runtime;
 pub mod shell;
 pub mod script;

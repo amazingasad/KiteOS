@@ -63,6 +63,7 @@ pub struct System {
     pub insets: [f32; 4],
     /// Host-reported density (px per dp); 0 = derive from the display size.
     native_density: f32,
+    seen_rev: u32,
     /// User display-size scale from Settings (percent).
     ui_scale: f32,
     pub screen: Surface,
@@ -153,20 +154,7 @@ impl System {
         sysv.load_settings();
         sysv.hal_name = hal.name().to_string();
         sysv.size = (w, h);
-        // discover apps
-        let mut manifests = Vec::new();
-        for d in sysv.vfs.list("/apps") {
-            let id = d.trim_end_matches('/').to_string();
-            if let Some(t) = sysv.vfs.read_string(&format!("/apps/{}/manifest.json", id)) {
-                match Manifest::parse(&t) {
-                    Ok(m) => manifests.push(m),
-                    Err(e) => sysv.logs.push(format!("app {}: {}", id, e)),
-                }
-            }
-        }
-        let order = ["browser", "gallery", "media", "settings", "2048", "chess", "ludo", "cards"];
-        manifests.sort_by_key(|m| order.iter().position(|o| *o == m.id).unwrap_or(99));
-        sysv.apps = manifests;
+        sysv.reload_apps();
         let dark = sysv.get("theme", "dark") != "light";
         let th = if dark { Theme::dark() } else { Theme::light() };
         let mut net = None;
@@ -187,6 +175,7 @@ impl System {
             dp,
             insets: [0.0; 4],
             native_density: 0.0,
+            seen_rev: 0,
             ui_scale: 100.0,
             screen: Surface::new(w, h),
             home_surf: Surface::new(w, h),
@@ -787,6 +776,21 @@ impl System {
                     self.apps[i].app.lifecycle(false);
                 }
             }
+        }
+        // apps removed/updated by the package manager: close running instances
+        let rev = self.sys.borrow().apps_rev;
+        if rev != self.seen_rev {
+            self.seen_rev = rev;
+            let ids: Vec<(String, String)> = self.sys.borrow().apps.iter().map(|m| (m.id.clone(), m.version.clone())).collect();
+            let hh = self.h as f32;
+            for r in self.apps.iter_mut() {
+                let keep = ids.iter().any(|(id, v)| *id == r.app.man.id && *v == r.app.man.version);
+                if !keep && !r.gone {
+                    r.gone = true;
+                    r.off.snap(-hh);
+                }
+            }
+            self.dirty = true;
         }
         // resize apps to the logical area
         let (lw, lh) = self.logical();

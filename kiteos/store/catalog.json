@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "name": "Sample feed",
+  "updated": "2026-12-22",
+  "featured": ["notes", "calc", "clock"],
+  "categories": [
+    { "id": "productivity", "name": "Productivity", "icon": "edit" },
+    { "id": "tools", "name": "Tools", "icon": "gear" }
+  ],
+  "apps": [
+    { "id": "notes", "name": "Notes", "version": "1.0.0", "category": "productivity", "summary": "Quick notes that stay on your device.", "description": "Create, edit and delete plain-text notes. Everything is stored locally with the app's private storage; no permissions required.", "icon": "edit", "color": "#F2A33A", "permissions": [], "package": "@pkg/notes.kapp" },
+    { "id": "calc", "name": "Calculator", "version": "1.1.0", "category": "tools", "summary": "Four-function calculator.", "description": "Classic immediate-execution calculator with percent, sign change and clear. Large touch targets.", "icon": "calc", "color": "#4DA3FF", "permissions": [], "package": "@pkg/calc.kapp" },
+    { "id": "clock", "name": "Clock", "version": "1.0.0", "category": "tools", "summary": "Stopwatch with laps and a countdown timer.", "description": "A stopwatch with lap times and a countdown timer that rings and notifies when it finishes.", "icon": "clock", "color": "#6C7BFF", "permissions": ["audio"], "package": "@pkg/clock.kapp" }
+  ]
+}

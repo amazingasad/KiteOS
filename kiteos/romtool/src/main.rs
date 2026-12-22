@@ -36,7 +36,7 @@ fn walk(dir: &Path, base: &Path, out: &mut Vec<(String, PathBuf)>) -> std::io::R
     Ok(())
 }
 
-fn build_kfs(apps: &str, assets_dir: &str) -> Result<Vec<u8>, String> {
+fn build_kfs(apps: &str, assets_dir: &str, store_dir: &str) -> Result<Vec<u8>, String> {
     let mut b = kite_core::fs::KfsBuilder::new();
     let mut n = 0;
     let mut files = Vec::new();
@@ -56,6 +56,39 @@ fn build_kfs(apps: &str, assets_dir: &str) -> Result<Vec<u8>, String> {
         walk(Path::new(assets_dir), Path::new(assets_dir), &mut files).map_err(|e| e.to_string())?;
         for (rel, p) in files {
             b.add(&format!("/media/{}", rel), fs::read(&p).map_err(|e| e.to_string())?);
+            n += 1;
+        }
+    }
+    // app store: sample catalog + packaged apps (.kapp = ZIP of a package folder), validated at build time
+    let store = Path::new(store_dir);
+    if store.join("catalog.json").exists() {
+        let cat = fs::read(store.join("catalog.json")).map_err(|e| e.to_string())?;
+        let cat_text = String::from_utf8_lossy(&cat).to_string();
+        b.add("/store/catalog.json", cat);
+        n += 1;
+        let mut ids: Vec<_> = fs::read_dir(store.join("packages")).map_err(|e| format!("store packages: {}", e))?.flatten().collect();
+        ids.sort_by_key(|e| e.file_name());
+        for e in ids {
+            if !e.path().is_dir() {
+                continue;
+            }
+            let id = e.file_name().to_string_lossy().to_string();
+            let mut fl = Vec::new();
+            walk(&e.path(), &e.path(), &mut fl).map_err(|e| e.to_string())?;
+            let mut entries = Vec::new();
+            for (rel, p) in fl {
+                entries.push((rel, fs::read(&p).map_err(|e| e.to_string())?));
+            }
+            let zip = kite_core::pkg::zip_write(&entries);
+            let pkg = kite_core::pkg::parse_package(&zip).map_err(|e| format!("store package {}: {}", id, e))?;
+            if pkg.manifest.id != id {
+                return Err(format!("store package folder '{}' has manifest id '{}'", id, pkg.manifest.id));
+            }
+            let want = format!("\"version\": \"{}\"", pkg.manifest.version);
+            if !cat_text.contains(&want) {
+                return Err(format!("catalog.json does not list {} version {}", id, pkg.manifest.version));
+            }
+            b.add(&format!("/store/pkg/{}.kapp", id), zip);
             n += 1;
         }
     }
@@ -213,7 +246,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cmd = args.first().cloned().unwrap_or_default();
     let r = match cmd.as_str() {
-        "kfs" => build_kfs(&arg(&args, "--apps").unwrap_or("kiteos/apps".into()), &arg(&args, "--assets").unwrap_or("rom/assets".into()))
+        "kfs" => build_kfs(&arg(&args, "--apps").unwrap_or("kiteos/apps".into()), &arg(&args, "--assets").unwrap_or("rom/assets".into()), &arg(&args, "--store").unwrap_or("kiteos/store".into()))
             .and_then(|d| fs::write(need(&args, "--out")?, d).map_err(|e| e.to_string())),
         "rom" => cmd_rom(&args),
         "magisk" => cmd_magisk(&args),

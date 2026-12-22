@@ -1,0 +1,1 @@
+{"id":"store","name":"Store","icon":"bag","color":"#FF7A59","entry":"main.ks","version":"2.1.0","description":"App store client with a pluggable catalog adapter.","permissions":["fs","net","install"]}

@@ -35,6 +35,9 @@ pub struct Manifest {
     pub version: String,
     pub desc: String,
     pub hidden: bool,
+    /// Folder the app lives in: `/apps/<id>` (built-in) or `/data/.apps/<id>` (installed).
+    pub dir: String,
+    pub system: bool,
 }
 
 impl Manifest {
@@ -61,6 +64,8 @@ impl Manifest {
             version: v.get_str("version").unwrap_or_else(|| "1.0".to_string()),
             desc: v.get_str("description").unwrap_or_default(),
             hidden: v.get_bool("hidden", false),
+            dir: String::new(),
+            system: true,
         })
     }
     pub fn has(&self, p: &str) -> bool {
@@ -115,6 +120,8 @@ pub struct Sys {
     pub now_ms: u64,
     pub unix: u64,
     pub apps: Vec<Manifest>,
+    /// Bumped whenever the installed-app list changes (install/uninstall/update).
+    pub apps_rev: u32,
     pub running: Vec<String>,
     pub hal_name: String,
     pub clipboard: String,
@@ -145,12 +152,47 @@ impl Sys {
             now_ms: 0,
             unix: 0,
             apps: Vec::new(),
+            apps_rev: 0,
             running: Vec::new(),
             hal_name: String::new(),
             clipboard: String::new(),
             logs: Vec::new(),
             size: (0, 0),
         }
+    }
+    /// Scan built-in (`/apps`) and installed (`/data/.apps`) applications.
+    pub fn reload_apps(&mut self) {
+        let mut out: Vec<Manifest> = Vec::new();
+        for (base, system) in [("/apps", true), ("/data/.apps", false)] {
+            for d in self.vfs.list(base) {
+                let id = d.trim_end_matches('/').to_string();
+                if !d.ends_with('/') {
+                    continue;
+                }
+                let dir = format!("{}/{}", base, id);
+                if let Some(t) = self.vfs.read_string(&format!("{}/manifest.json", dir)) {
+                    match Manifest::parse(&t) {
+                        Ok(mut m) => {
+                            if out.iter().any(|o| o.id == m.id) {
+                                self.logs.push(format!("app {}: duplicate id ignored", id));
+                                continue;
+                            }
+                            m.dir = dir;
+                            m.system = system;
+                            out.push(m);
+                        }
+                        Err(e) => self.logs.push(format!("app {}: {}", id, e)),
+                    }
+                }
+            }
+        }
+        let order = ["browser", "files", "gallery", "music", "media", "store", "settings", "2048", "chess", "ludo", "cards"];
+        out.sort_by(|a, b| {
+            let (pa, pb) = (order.iter().position(|o| *o == a.id).unwrap_or(99), order.iter().position(|o| *o == b.id).unwrap_or(99));
+            pa.cmp(&pb).then(a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        self.apps = out;
+        self.apps_rev += 1;
     }
     pub fn get(&self, k: &str, d: &str) -> String {
         self.settings.get(k).cloned().unwrap_or_else(|| d.to_string())
@@ -293,6 +335,12 @@ fn fs_allowed(man: &Manifest, path: &str, write: bool) -> bool {
     if p.starts_with(&own) {
         return true;
     }
+    if write && (p == "/data/.apps" || p.starts_with("/data/.apps/")) {
+        return false; // only the package manager may touch installed apps
+    }
+    if !man.dir.is_empty() && p.starts_with(&format!("{}/", man.dir)) && !write {
+        return true;
+    }
     if !man.has("fs") {
         return !write && (p.starts_with("/media/") || p.starts_with("/apps/") || p.starts_with("/system/"));
     }
@@ -331,7 +379,7 @@ impl App {
     pub fn launch(man: Manifest, sys: SysRef, th: Theme, lw: i32, lh: i32, dp: f32, args: &str) -> Result<App, String> {
         let src = {
             let s = sys.borrow();
-            let path = format!("/apps/{}/{}", man.id, man.entry);
+            let path = format!("{}/{}", if man.dir.is_empty() { format!("/apps/{}", man.id) } else { man.dir.clone() }, man.entry);
             s.vfs.read_string(&path).ok_or_else(|| format!("cannot read {}", path))?
         };
         let sh: ShRef = Rc::new(RefCell::new(Shared { lw: lw as f32, lh: lh as f32, next_timer: 1, next_page: 1, next_vid: 1, ..Default::default() }));
@@ -1340,7 +1388,175 @@ impl App {
                 }
                 Ok(Value::Bool(sy.borrow_mut().vfs.remove(&p)))
             });
+            let (sy, m) = (sys.clone(), man.clone());
+            def!(fs, "mkdir", move |_, _, a| {
+                let p = s_arg(a, 0);
+                if !fs_allowed(&m, &p, true) {
+                    return Err(perm_err(&m, "fs"));
+                }
+                Ok(Value::Bool(sy.borrow_mut().vfs.mkdir(&p).is_ok()))
+            });
+            let (sy, m) = (sys.clone(), man.clone());
+            def!(fs, "removeAll", move |_, _, a| {
+                let p = s_arg(a, 0);
+                if !fs_allowed(&m, &p, true) {
+                    return Err(perm_err(&m, "fs"));
+                }
+                Ok(num(sy.borrow_mut().vfs.remove_tree(&p) as f64))
+            });
+            let (sy, m) = (sys.clone(), man.clone());
+            def!(fs, "copy", move |_, _, a| {
+                let (src, dst) = (s_arg(a, 0), s_arg(a, 1));
+                if !fs_allowed(&m, &src, false) || !fs_allowed(&m, &dst, true) {
+                    return Err(perm_err(&m, "fs"));
+                }
+                let r = sy.borrow_mut().vfs.copy_tree(&src, &dst);
+                Ok(match r {
+                    Ok(n) => Value::obj_from(vec![("ok", Value::Bool(true)), ("files", num(n as f64))]),
+                    Err(e) => Value::obj_from(vec![("ok", Value::Bool(false)), ("error", Value::string(e))]),
+                })
+            });
+            let (sy, m) = (sys.clone(), man.clone());
+            def!(fs, "move", move |_, _, a| {
+                let (src, dst) = (s_arg(a, 0), s_arg(a, 1));
+                if !fs_allowed(&m, &src, true) || !fs_allowed(&m, &dst, true) {
+                    return Err(perm_err(&m, "fs"));
+                }
+                let r = sy.borrow_mut().vfs.move_tree(&src, &dst);
+                Ok(match r {
+                    Ok(n) => Value::obj_from(vec![("ok", Value::Bool(true)), ("files", num(n as f64))]),
+                    Err(e) => Value::obj_from(vec![("ok", Value::Bool(false)), ("error", Value::string(e))]),
+                })
+            });
+            let (sy, m) = (sys.clone(), man.clone());
+            def!(fs, "stat", move |_, _, a| {
+                let p = s_arg(a, 0);
+                if !fs_allowed(&m, &p, false) {
+                    return Err(perm_err(&m, "fs"));
+                }
+                let s = sy.borrow();
+                if let Some(n) = s.vfs.size(&p) {
+                    return Ok(Value::obj_from(vec![("exists", Value::Bool(true)), ("isDir", Value::Bool(false)), ("size", num(n as f64)), ("count", num(1.0))]));
+                }
+                if s.vfs.is_dir(&p) {
+                    let files = s.vfs.walk(&p);
+                    let bytes: usize = files.iter().map(|f| s.vfs.size(f).unwrap_or(0)).sum();
+                    let cnt = files.iter().filter(|f| !f.ends_with("/.keep")).count();
+                    return Ok(Value::obj_from(vec![("exists", Value::Bool(true)), ("isDir", Value::Bool(true)), ("size", num(bytes as f64)), ("count", num(cnt as f64))]));
+                }
+                Ok(Value::obj_from(vec![("exists", Value::Bool(false)), ("isDir", Value::Bool(false)), ("size", num(0.0)), ("count", num(0.0))]))
+            });
+            let (sy, m) = (sys.clone(), man.clone());
+            def!(fs, "walk", move |_, _, a| {
+                let p = s_arg(a, 0);
+                if !fs_allowed(&m, &p, false) {
+                    return Err(perm_err(&m, "fs"));
+                }
+                let s = sy.borrow();
+                Ok(Value::arr(s.vfs.walk(&p).into_iter().filter(|f| !f.ends_with("/.keep")).map(Value::string).collect()))
+            });
+            let sy = sys.clone();
+            def!(fs, "usage", move |_, _, _| {
+                let s = sy.borrow();
+                Ok(Value::obj_from(vec![("used", num(s.vfs.used() as f64)), ("quota", num(s.vfs.quota as f64))]))
+            });
+            let (sy, m) = (sys.clone(), man.clone());
+            def!(fs, "peek", move |_, _, a| {
+                let p = s_arg(a, 0);
+                if !fs_allowed(&m, &p, false) {
+                    return Err(perm_err(&m, "fs"));
+                }
+                let n = if a.len() > 1 { arg(a, 1).as_i32().clamp(1, 4096) as usize } else { 256 };
+                let Some(d) = sy.borrow().vfs.read(&p) else { return Ok(Value::Null) };
+                let head = &d[..d.len().min(n)];
+                let mut hex = String::new();
+                let mut txt = String::new();
+                for (i, b) in head.iter().enumerate() {
+                    if i > 0 && i % 8 == 0 {
+                        hex.push('\n');
+                    } else if i > 0 {
+                        hex.push(' ');
+                    }
+                    hex.push_str(&format!("{:02x}", b));
+                    txt.push(if *b >= 32 && *b < 127 { *b as char } else { '.' });
+                }
+                Ok(Value::obj_from(vec![("hex", Value::string(hex)), ("ascii", Value::string(txt)), ("size", num(d.len() as f64))]))
+            });
             kite.borrow_mut().insert("fs".into(), Value::Obj(fs));
+
+            // --- package manager (needs the `install` permission, except list)
+            let pk = Value::new_obj();
+            let (sy, m) = (sys.clone(), man.clone());
+            def!(pk, "inspect", move |_, _, a| {
+                need!(m, "install");
+                let path = s_arg(a, 0);
+                let (data, sysids, inst) = {
+                    let s = sy.borrow();
+                    (s.vfs.read(&path), s.apps.iter().filter(|x| x.system).map(|x| x.id.clone()).collect::<Vec<_>>(), s.apps.clone())
+                };
+                let Some(data) = data else { return Ok(Value::obj_from(vec![("ok", Value::Bool(false)), ("error", Value::str("file not found"))])) };
+                Ok(match crate::pkg::parse_package(&data) {
+                    Err(e) => Value::obj_from(vec![("ok", Value::Bool(false)), ("error", Value::string(e))]),
+                    Ok(p) => {
+                        let cur = inst.iter().find(|x| x.id == p.manifest.id);
+                        let perms: Vec<Value> = p.manifest.perms.iter().map(|x| Value::obj_from(vec![("name", Value::str(x)), ("label", Value::str(crate::pkg::perm_label(x).unwrap_or("")))])).collect();
+                        let blocked = sysids.iter().any(|x| *x == p.manifest.id);
+                        let cmp = cur.map(|c| crate::pkg::cmp_version(&p.manifest.version, &c.version)).unwrap_or(1);
+                        Value::obj_from(vec![
+                            ("ok", Value::Bool(!blocked)),
+                            ("error", if blocked { Value::string(format!("'{}' is a built-in app and cannot be replaced", p.manifest.id)) } else { Value::Null }),
+                            ("id", Value::str(&p.manifest.id)),
+                            ("name", Value::str(&p.manifest.name)),
+                            ("version", Value::str(&p.manifest.version)),
+                            ("description", Value::str(&p.manifest.desc)),
+                            ("icon", Value::str(&p.manifest.icon)),
+                            ("color", Value::string(format!("#{:06X}", p.manifest.color & 0xFFFFFF))),
+                            ("permissions", Value::arr(perms)),
+                            ("files", num(p.files.len() as f64)),
+                            ("bytes", num(p.bytes as f64)),
+                            ("installed", Value::Bool(cur.is_some())),
+                            ("installedVersion", cur.map(|c| Value::str(&c.version)).unwrap_or(Value::Null)),
+                            ("isUpdate", Value::Bool(cur.is_some() && cmp > 0)),
+                            ("isSame", Value::Bool(cur.is_some() && cmp == 0)),
+                            ("isDowngrade", Value::Bool(cur.is_some() && cmp < 0)),
+                        ])
+                    }
+                })
+            });
+            let (sy, m) = (sys.clone(), man.clone());
+            def!(pk, "install", move |_, _, a| {
+                need!(m, "install");
+                let path = s_arg(a, 0);
+                let allow_down = arg(a, 1).truthy();
+                let mut s = sy.borrow_mut();
+                let Some(data) = s.vfs.read(&path) else { return Ok(Value::obj_from(vec![("ok", Value::Bool(false)), ("error", Value::str("file not found"))])) };
+                let sysids: Vec<String> = s.apps.iter().filter(|x| x.system).map(|x| x.id.clone()).collect();
+                let res = crate::pkg::parse_package(&data).and_then(|p| crate::pkg::install(&mut s.vfs, &p, &sysids, allow_down).map(|o| (p.manifest.id.clone(), p.manifest.version.clone(), o)));
+                Ok(match res {
+                    Ok((id, ver, o)) => {
+                        s.reload_apps();
+                        s.logs.push(format!("installed {} {}", id, ver));
+                        Value::obj_from(vec![("ok", Value::Bool(true)), ("id", Value::string(id)), ("version", Value::string(ver)), ("updated", Value::Bool(o.updated)), ("previous", o.previous.map(Value::string).unwrap_or(Value::Null))])
+                    }
+                    Err(e) => Value::obj_from(vec![("ok", Value::Bool(false)), ("error", Value::string(e))]),
+                })
+            });
+            let (sy, m) = (sys.clone(), man.clone());
+            def!(pk, "uninstall", move |_, _, a| {
+                need!(m, "install");
+                let id = s_arg(a, 0);
+                let keep = arg(a, 1).truthy();
+                let mut s = sy.borrow_mut();
+                Ok(match crate::pkg::uninstall(&mut s.vfs, &id, keep) {
+                    Ok(()) => {
+                        s.reload_apps();
+                        s.logs.push(format!("uninstalled {}", id));
+                        Value::obj_from(vec![("ok", Value::Bool(true))])
+                    }
+                    Err(e) => Value::obj_from(vec![("ok", Value::Bool(false)), ("error", Value::string(e))]),
+                })
+            });
+            kite.borrow_mut().insert("pkg".into(), Value::Obj(pk));
         }
 
         // --- notifications, toast, vibrate, clipboard, power
@@ -1387,7 +1603,7 @@ impl App {
             let sy = sys.clone();
             def!(so, "apps", move |_, _, _| {
                 let s = sy.borrow();
-                Ok(Value::arr(s.apps.iter().filter(|a| !a.hidden).map(|a| Value::obj_from(vec![("id", Value::str(&a.id)), ("name", Value::str(&a.name)), ("version", Value::str(&a.version)), ("description", Value::str(&a.desc)), ("permissions", Value::arr(a.perms.iter().map(|p| Value::str(p)).collect()))])).collect()))
+                Ok(Value::arr(s.apps.iter().filter(|a| !a.hidden).map(|a| Value::obj_from(vec![("id", Value::str(&a.id)), ("name", Value::str(&a.name)), ("version", Value::str(&a.version)), ("description", Value::str(&a.desc)), ("system", Value::Bool(a.system)), ("icon", Value::str(&a.icon)), ("color", Value::string(format!("#{:06X}", a.color & 0xFFFFFF))), ("permissions", Value::arr(a.perms.iter().map(|p| Value::str(p)).collect()))])).collect()))
             });
             let sy = sys.clone();
             def!(so, "storage", move |_, _, _| {

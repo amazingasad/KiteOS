@@ -240,6 +240,9 @@ impl Vfs {
                 if rest.is_empty() || self.deleted.contains(p) {
                     return;
                 }
+                if rest == ".keep" {
+                    return;
+                }
                 match rest.find('/') {
                     Some(i) => {
                         set.insert(alloc::format!("{}/", &rest[..i]));
@@ -257,5 +260,107 @@ impl Vfs {
             visit(p);
         }
         set.into_iter().collect()
+    }
+
+    pub fn used(&self) -> usize {
+        self.used
+    }
+    /// True when `dir` has at least one live file below it (an empty folder holds a `.keep` marker).
+    pub fn is_dir(&self, dir: &str) -> bool {
+        let mut d = normalize(dir);
+        if d != "/" {
+            d.push('/');
+        }
+        let live = |p: &String| p.starts_with(d.as_str()) && !self.deleted.contains(p);
+        self.overlay.keys().any(|p| live(p)) || self.system.paths().any(|p| live(p))
+    }
+    /// All live files below `dir` (recursive, full paths, including `.keep` markers).
+    pub fn walk(&self, dir: &str) -> Vec<String> {
+        let mut d = normalize(dir);
+        if d != "/" {
+            d.push('/');
+        }
+        let mut set = BTreeSet::new();
+        for p in self.system.paths() {
+            if p.starts_with(d.as_str()) && !self.deleted.contains(p) {
+                set.insert(p.clone());
+            }
+        }
+        for p in self.overlay.keys() {
+            if p.starts_with(d.as_str()) && !self.deleted.contains(p) {
+                set.insert(p.clone());
+            }
+        }
+        set.into_iter().collect()
+    }
+    pub fn mkdir(&mut self, dir: &str) -> Result<(), String> {
+        if self.is_dir(dir) {
+            return Ok(());
+        }
+        if self.exists(dir) {
+            return Err("a file with that name exists".to_string());
+        }
+        let mut p = normalize(dir);
+        p.push_str("/.keep");
+        self.write(&p, &[])
+    }
+    /// Remove a file or a whole folder. Returns the number of files removed.
+    pub fn remove_tree(&mut self, path: &str) -> usize {
+        let p = normalize(path);
+        if self.exists(&p) {
+            return self.remove(&p) as usize;
+        }
+        let mut n = 0;
+        for f in self.walk(&p) {
+            if self.remove(&f) {
+                n += 1;
+            }
+        }
+        n
+    }
+    /// Copy a file or folder tree. Fails (leaving no partial copy) when the destination exists or space runs out.
+    pub fn copy_tree(&mut self, src: &str, dst: &str) -> Result<usize, String> {
+        let (s, d) = (normalize(src), normalize(dst));
+        if d == s || d.starts_with(&alloc::format!("{}/", s)) {
+            return Err("cannot copy a folder into itself".to_string());
+        }
+        if self.exists(&d) || self.is_dir(&d) {
+            return Err("destination already exists".to_string());
+        }
+        let mut jobs: Vec<(String, Vec<u8>)> = Vec::new();
+        if self.exists(&s) {
+            jobs.push((d.clone(), self.read(&s).unwrap_or_default()));
+        } else if self.is_dir(&s) {
+            for f in self.walk(&s) {
+                let rel = &f[s.len()..];
+                jobs.push((alloc::format!("{}{}", d, rel), self.read(&f).unwrap_or_default()));
+            }
+        } else {
+            return Err("source not found".to_string());
+        }
+        let need: usize = jobs.iter().map(|j| j.1.len()).sum();
+        if self.used + need > self.quota {
+            return Err("storage full".to_string());
+        }
+        let mut done: Vec<String> = Vec::new();
+        for (p, data) in jobs.iter() {
+            if let Err(e) = self.write(p, data) {
+                for q in done {
+                    self.remove(&q);
+                }
+                return Err(e);
+            }
+            done.push(p.clone());
+        }
+        Ok(done.len())
+    }
+    pub fn move_tree(&mut self, src: &str, dst: &str) -> Result<usize, String> {
+        let s = normalize(src);
+        if s.starts_with("/system") || s.starts_with("/apps") {
+            return Err("read-only location".to_string());
+        }
+        let n = self.copy_tree(&s, dst)?;
+        self.remove_tree(&s);
+        Ok(n)
     }
 }

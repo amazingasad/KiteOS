@@ -56,11 +56,31 @@ fn add_dir(b: &mut KfsBuilder, base: &Path, prefix: &str) {
     }
 }
 
+fn collect(base: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+    let mut v: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().collect();
+    v.sort_by_key(|e| e.file_name());
+    for e in v {
+        let p = e.path();
+        if p.is_dir() {
+            collect(base, &p, out);
+        } else {
+            out.push((p.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/"), std::fs::read(&p).unwrap()));
+        }
+    }
+}
+
 fn build_kfs() -> Vec<u8> {
     let r = root();
     let mut b = KfsBuilder::new();
     add_dir(&mut b, &r.join("kiteos/apps"), "/apps");
     add_dir(&mut b, &r.join("rom/assets/photos"), "/media/photos");
+    b.add("/store/catalog.json", std::fs::read(r.join("kiteos/store/catalog.json")).unwrap());
+    for e in std::fs::read_dir(r.join("kiteos/store/packages")).unwrap().flatten() {
+        let mut files = Vec::new();
+        collect(&e.path(), &e.path(), &mut files);
+        let id = e.file_name().to_string_lossy().to_string();
+        b.add(&format!("/store/pkg/{}.kapp", id), kite_core::pkg::zip_write(&files));
+    }
     b.add("/system/version", b"test".to_vec());
     b.add("/system/hosts", b"".to_vec());
     b.build()
@@ -318,4 +338,74 @@ fn font_specimen() {
     let dir = root().join("build/shots");
     std::fs::create_dir_all(&dir).ok();
     std::fs::write(dir.join("font.png"), encode_png(1100, 520, &s.px)).unwrap();
+}
+
+#[test]
+fn new_apps_render_and_packages_install() {
+    let mut r = Rig::new(1080, 2400);
+    r.sys.set_density(2.75);
+    r.run(60);
+    r.unlock();
+    for id in ["files", "installer", "store"] {
+        r.sys.launch(id, "", None);
+        r.run(80);
+        assert!(r.distinct_colors() > 10, "{} renders", id);
+        r.png(&format!("app_{}.png", id));
+        let logs = r.logs().join("\n");
+        assert!(!logs.contains("App error") && !logs.contains("Error"), "{}: {}", id, logs);
+    }
+    // install every sample package through the package manager, then run it
+    let ids = ["notes", "calc", "clock"];
+    for id in ids {
+        let data = r.sys.sys.borrow().vfs.read(&format!("/store/pkg/{}.kapp", id)).expect("package in ROM");
+        let pkg = kite_core::pkg::parse_package(&data).expect("valid package");
+        let sysids: Vec<String> = r.sys.sys.borrow().apps.iter().map(|a| a.id.clone()).collect();
+        let out = kite_core::pkg::install(&mut r.sys.sys.borrow_mut().vfs, &pkg, &sysids, false).expect("install");
+        assert!(!out.updated);
+        r.sys.sys.borrow_mut().reload_apps();
+    }
+    for id in ids {
+        assert!(r.sys.sys.borrow().apps.iter().any(|a| a.id == id && !a.system), "{} registered", id);
+        r.sys.launch(id, "", None);
+        r.run(80);
+        assert!(r.distinct_colors() > 10, "{} renders", id);
+        r.png(&format!("app_{}.png", id));
+    }
+    // reinstall is an update; downgrade is refused; built-in ids cannot be replaced
+    let data = r.sys.sys.borrow().vfs.read("/store/pkg/calc.kapp").unwrap();
+    let pkg = kite_core::pkg::parse_package(&data).unwrap();
+    let out = kite_core::pkg::install(&mut r.sys.sys.borrow_mut().vfs, &pkg, &[], false).unwrap();
+    assert!(out.updated);
+    let mut old = pkg;
+    old.manifest.version = "0.1".into();
+    assert!(kite_core::pkg::install(&mut r.sys.sys.borrow_mut().vfs, &old, &[], false).is_err());
+    assert!(kite_core::pkg::install(&mut r.sys.sys.borrow_mut().vfs, &old, &["calc".to_string()], true).is_err());
+    // uninstall removes files and app entry
+    kite_core::pkg::uninstall(&mut r.sys.sys.borrow_mut().vfs, "notes", false).unwrap();
+    r.sys.sys.borrow_mut().reload_apps();
+    assert!(!r.sys.sys.borrow().apps.iter().any(|a| a.id == "notes"));
+    // damaged package is rejected without touching anything
+    let mut bad = r.sys.sys.borrow().vfs.read("/store/pkg/clock.kapp").unwrap();
+    let n = bad.len();
+    bad[n / 3] ^= 0xFF;
+    assert!(kite_core::pkg::parse_package(&bad).is_err());
+}
+
+#[test]
+fn vfs_tree_operations() {
+    let r = Rig::new(720, 1280);
+    let mut s = r.sys.sys.borrow_mut();
+    assert!(s.vfs.mkdir("/home/a").is_ok());
+    assert!(s.vfs.list("/home").contains(&"a/".to_string()));
+    assert!(s.vfs.list("/home/a").is_empty(), ".keep hidden");
+    s.vfs.write("/home/a/x.txt", b"hello").unwrap();
+    assert_eq!(s.vfs.copy_tree("/home/a", "/home/b").unwrap(), 2);
+    assert!(s.vfs.copy_tree("/home/a", "/home/b").is_err(), "no overwrite");
+    assert!(s.vfs.copy_tree("/home/a", "/home/a/sub").is_err(), "no self copy");
+    s.vfs.move_tree("/home/b", "/home/c").unwrap();
+    assert!(!s.vfs.is_dir("/home/b") && s.vfs.is_dir("/home/c"));
+    assert_eq!(s.vfs.read("/home/c/x.txt").unwrap(), b"hello");
+    assert!(s.vfs.move_tree("/apps/files", "/home/z").is_err());
+    s.vfs.remove_tree("/home/c");
+    assert!(!s.vfs.is_dir("/home/c"));
 }
