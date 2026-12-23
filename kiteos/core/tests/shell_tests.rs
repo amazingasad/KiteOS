@@ -505,3 +505,69 @@ fn phone_gallery_screenshots() {
     r.swipe(540.0, 2.0, 540.0, 1300.0, 12); // top edge -> shade
     r.png("ph_shade.png");
 }
+
+/// `cargo test --release -p kite-core --test shell_tests -- --ignored bench --nocapture`
+#[test]
+#[ignore]
+fn bench_frame_cost() {
+    use std::time::Instant;
+    let mut r = Rig::new(1080, 2400);
+    r.sys.set_density(2.75);
+    r.sys.set_insets(84.0, 0.0, 0.0, 0.0);
+    r.run(60);
+    r.unlock();
+    let mut t = |name: &str, r: &mut Rig, n: usize, f: &mut dyn FnMut(&mut Rig)| {
+        let s = Instant::now();
+        f(r);
+        println!("{:<28} {:>7.2} ms/frame over {} frames", name, s.elapsed().as_secs_f64() * 1000.0 / n as f64, n);
+    };
+    t("home idle", &mut r, 120, &mut |r| r.run(120));
+    t("launch settings (anim)", &mut r, 30, &mut |r| { r.sys.launch("settings", "", None); r.run(30); });
+    t("settings idle", &mut r, 60, &mut |r| r.run(60));
+    t("settings scroll", &mut r, 40, &mut |r| {
+        r.touch(0, 540.0, 1800.0, Phase::Down);
+        for i in 1..=40 {
+            r.touch(0, 540.0, 1800.0 - i as f32 * 20.0, Phase::Move);
+            r.run(1);
+        }
+    });
+    r.touch(0, 540.0, 1000.0, Phase::Up);
+    r.run(30);
+    t("browser demo", &mut r, 60, &mut |r| { r.sys.launch("browser", "{\"url\":\"kite:///apps/browser/demo.html\"}", None); r.run(60); });
+    t("2048", &mut r, 60, &mut |r| { r.sys.launch("2048", "", None); r.run(60); });
+    t("shade drag", &mut r, 30, &mut |r| {
+        r.touch(0, 540.0, 2.0, Phase::Down);
+        for i in 1..=30 {
+            r.touch(0, 540.0, 2.0 + i as f32 * 40.0, Phase::Move);
+            r.run(1);
+        }
+    });
+}
+
+#[test]
+#[ignore]
+fn bench_one() {
+    let mut r = Rig::new(1080, 2400);
+    r.sys.set_density(2.75);
+    r.run(20);
+    r.unlock();
+    r.sys.launch("settings", "", None);
+    r.run(8);
+}
+
+#[test]
+#[ignore]
+fn bench_scroll() {
+    let mut r = Rig::new(1080, 2400);
+    r.sys.set_density(2.75);
+    r.run(20);
+    r.unlock();
+    r.sys.launch("settings", "", None);
+    r.run(40);
+    r.touch(0, 540.0, 1800.0, Phase::Down);
+    let n: usize = std::env::var("SCROLLN").ok().and_then(|v| v.parse().ok()).unwrap_or(10);
+    for i in 1..=n {
+        r.touch(0, 540.0, 1800.0 - i as f32 * 20.0, Phase::Move);
+        r.run(1);
+    }
+}

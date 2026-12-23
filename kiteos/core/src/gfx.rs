@@ -281,20 +281,56 @@ impl Surface {
                     };
                     self.put(px, py, col, cov);
                 }
-                // fast path: interior of a straight row, solid opaque fill
-                if solid && !in_corner && px + 2 < ix1 && pxc > x + 1.0 && (px as f32 + 2.0) < x1 - 1.0 {
-                    if let Paint::Solid(c) = paint {
-                        let endx = (floorf(x1 - 1.0) as i32).min(ix1);
-                        let cc = ((c >> 24) as f32 * cy) as u32;
-                        if endx > px + 1 && cc > 0 {
-                            let row = (py * self.w) as usize;
-                            for xx in (px + 1)..endx {
-                                let i = row + xx as usize;
-                                self.px[i] = blend(self.px[i], c, cc);
+                // fast path: interior of a straight row (solid or gradient), no per-pixel coverage maths
+                let (lim_l, lim_r) = if in_corner { (cxl, cxr) } else { (x + 1.0, x1 - 1.0) };
+                if pxc >= lim_l && px + 1 < ix1 {
+                    let endx = (floorf(lim_r) as i32).min(ix1);
+                    if endx > px + 1 {
+                        let row = (py * self.w) as usize;
+                        match paint {
+                            Paint::Solid(c) => {
+                                let cc = ((c >> 24) as f32 * cy) as u32;
+                                if cc > 0 {
+                                    let (a, b) = (row + (px + 1) as usize, row + endx as usize);
+                                    if cc >= 255 {
+                                        let v = 0xFF00_0000 | (c & 0x00FF_FFFF);
+                                        for d in &mut self.px[a..b] {
+                                            *d = v;
+                                        }
+                                    } else {
+                                        for d in &mut self.px[a..b] {
+                                            *d = blend(*d, c, cc);
+                                        }
+                                    }
+                                }
                             }
-                            px = endx;
-                            continue;
+                            Paint::Linear { c0, c1, x0: gx0, y0: gy0, x1: gx1, y1: gy1 } => {
+                                let gdx = gx1 - gx0;
+                                let gdy = gy1 - gy0;
+                                let l2 = gdx * gdx + gdy * gdy;
+                                let (t0, dt) = if l2 <= 0.0001 {
+                                    (0.0, 0.0)
+                                } else {
+                                    ((((px + 1) as f32 + 0.5 - gx0) * gdx + (pyc - gy0) * gdy) / l2, gdx / l2)
+                                };
+                                // 16.16 fixed point parameter, per-channel lerp in integers
+                                let mut t = (clampf(t0, -4.0, 5.0) * 65536.0) as i32;
+                                let dti = (clampf(dt, -4.0, 4.0) * 65536.0) as i32;
+                                let cyi = (cy * 256.0) as u32;
+                                for xx in (px + 1)..endx {
+                                    let tt = (t.clamp(0, 65536) >> 8) as u32;
+                                    let it = 256 - tt;
+                                    let ch = |sh: u32| -> u32 { (((c0 >> sh) & 255) * it + ((c1 >> sh) & 255) * tt) >> 8 };
+                                    let col = (ch(24) << 24) | (ch(16) << 16) | (ch(8) << 8) | ch(0);
+                                    let a = ((col >> 24) * cyi) >> 8;
+                                    let i = row + xx as usize;
+                                    self.px[i] = if a >= 255 { 0xFF00_0000 | (col & 0x00FF_FFFF) } else { blend(self.px[i], col, a) };
+                                    t += dti;
+                                }
+                            }
                         }
+                        px = endx;
+                        continue;
                     }
                 }
                 px += 1;
@@ -610,28 +646,59 @@ impl Surface {
         if dw < 1.0 || dh < 1.0 {
             return;
         }
+        // settled windows: snap to the pixel grid so the 1:1 row-copy path is taken
+        let (mut dx, mut dy) = (dx, dy);
+        let snap = absf(dw - src.w as f32) <= 4.0 && absf(dh - src.h as f32) <= 4.0;
+        if snap {
+            dx = floorf(dx + 0.5);
+            dy = floorf(dy + 0.5);
+        }
         let iy0 = (floorf(dy) as i32).max(self.clip.y0);
         let iy1 = (ceilf(dy + dh) as i32).min(self.clip.y1);
         let ix0 = (floorf(dx) as i32).max(self.clip.x0);
         let ix1 = (ceilf(dx + dw) as i32).min(self.clip.x1);
-        let kx = src.w as f32 / dw;
-        let ky = src.h as f32 / dh;
+        let kx = if snap { 1.0 } else { src.w as f32 / dw };
+        let ky = if snap { 1.0 } else { src.h as f32 / dh };
         let r = minf(radius, minf(dw, dh) / 2.0);
+        let a256 = (clampf(alpha, 0.0, 1.0) * 255.0) as u32;
+        if a256 == 0 {
+            return;
+        }
+        // 1:1 integer-aligned blit (the common case for a settled app window): row copies
+        let unit = absf(kx - 1.0) < 0.002 && absf(ky - 1.0) < 0.002 && absf(dx - floorf(dx)) < 0.002 && absf(dy - floorf(dy)) < 0.002;
+        let down = kx > 1.8 || ky > 1.8;
+        let (cx0, cx1) = (dx + r, dx + dw - r);
+        let (cy0, cy1) = (dy + r, dy + dh - r);
         for py in iy0..iy1 {
-            for px in ix0..ix1 {
+            let pyc = py as f32 + 0.5;
+            let v = (pyc - dy) * ky;
+            let row_corner = r > 0.5 && (pyc < cy0 || pyc > cy1);
+            let edge_row = pyc - dy < 1.0 || dy + dh - pyc < 1.0;
+            let mut px = ix0;
+            while px < ix1 {
                 let pxc = px as f32 + 0.5;
-                let pyc = py as f32 + 0.5;
-                let cov = rr_cov(pxc, pyc, dx, dy, dw, dh, r) * alpha;
-                if cov <= 0.0 {
-                    continue;
+                let need_cov = edge_row || (row_corner && (pxc < cx0 || pxc > cx1)) || pxc - dx < 1.0 || dx + dw - pxc < 1.0;
+                let mut a = a256;
+                if need_cov {
+                    let cov = rr_cov(pxc, pyc, dx, dy, dw, dh, r) * alpha;
+                    if cov <= 0.0 {
+                        px += 1;
+                        continue;
+                    }
+                    a = (cov * 255.0) as u32;
                 }
-                let u = (pxc - dx) * kx;
-                let v = (pyc - dy) * ky;
-                let ox = 0.25 * kx;
-                let oy = 0.25 * ky;
-                let s = sample4(src, u, v, ox, oy);
+                let s = if unit {
+                    let sx = px - dx as i32;
+                    let sy = py - dy as i32;
+                    src.get(sx.clamp(0, src.w - 1), sy.clamp(0, src.h - 1))
+                } else if down {
+                    sample4(src, (pxc - dx) * kx, v, 0.25 * kx, 0.25 * ky)
+                } else {
+                    bilinear(src, (pxc - dx) * kx, v)
+                };
                 let i = (py * self.w + px) as usize;
-                self.px[i] = blend(self.px[i], s, (cov * 255.0) as u32);
+                self.px[i] = if a >= 255 { 0xFF00_0000 | (s & 0x00FF_FFFF) } else { blend(self.px[i], s, a) };
+                px += 1;
             }
         }
     }
@@ -709,25 +776,34 @@ pub fn rr_cov(px: f32, py: f32, x: f32, y: f32, w: f32, h: f32, r: f32) -> f32 {
     clampf(0.5 - d, 0.0, 1.0)
 }
 
+#[inline]
+fn lerp_px(a: u32, b: u32, t: u32) -> u32 {
+    let it = 256 - t;
+    let rb = (((a & 0x00FF_00FF) * it + (b & 0x00FF_00FF) * t) >> 8) & 0x00FF_00FF;
+    let ag = ((((a >> 8) & 0x00FF_00FF) * it + ((b >> 8) & 0x00FF_00FF) * t)) & 0xFF00_FF00;
+    rb | ag
+}
+#[inline]
 fn bilinear(src: &Surface, u: f32, v: f32) -> u32 {
     let u = clampf(u - 0.5, 0.0, (src.w - 1) as f32);
     let v = clampf(v - 0.5, 0.0, (src.h - 1) as f32);
     let x0 = u as i32;
     let y0 = v as i32;
-    let fx = u - x0 as f32;
-    let fy = v - y0 as f32;
-    let p00 = src.get(x0, y0);
-    let p10 = src.get(x0 + 1, y0);
-    let p01 = src.get(x0, y0 + 1);
-    let p11 = src.get(x0 + 1, y0 + 1);
-    let top = mix(p00, p10, fx);
-    let bot = mix(p01, p11, fx);
-    mix(top, bot, fy)
+    let fx = ((u - x0 as f32) * 256.0) as u32;
+    let fy = ((v - y0 as f32) * 256.0) as u32;
+    let x1 = (x0 + 1).min(src.w - 1);
+    let y1 = (y0 + 1).min(src.h - 1);
+    let w = src.w as usize;
+    let r0 = y0 as usize * w;
+    let r1 = y1 as usize * w;
+    let top = lerp_px(src.px[r0 + x0 as usize], src.px[r0 + x1 as usize], fx);
+    let bot = lerp_px(src.px[r1 + x0 as usize], src.px[r1 + x1 as usize], fx);
+    lerp_px(top, bot, fy)
 }
 fn sample4(src: &Surface, u: f32, v: f32, ox: f32, oy: f32) -> u32 {
     let a = bilinear(src, u - ox, v - oy);
     let b = bilinear(src, u + ox, v - oy);
     let c = bilinear(src, u - ox, v + oy);
     let d = bilinear(src, u + ox, v + oy);
-    mix(mix(a, b, 0.5), mix(c, d, 0.5), 0.5)
+    lerp_px(lerp_px(a, b, 128), lerp_px(c, d, 128), 128)
 }

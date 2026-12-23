@@ -68,6 +68,7 @@ pub struct System {
     ui_scale: f32,
     pub screen: Surface,
     home_surf: Surface,
+    hs_fresh: bool,
     lw: i32,
     gr: GestureRecognizer,
     apps: Vec<Running>,
@@ -179,6 +180,7 @@ impl System {
             ui_scale: 100.0,
             screen: Surface::new(w, h),
             home_surf: Surface::new(w, h),
+            hs_fresh: false,
             lw,
             gr: GestureRecognizer::new(w as f32, h as f32, dp),
             apps: Vec::new(),
@@ -272,6 +274,7 @@ impl System {
         if (dp - self.dp).abs() > 0.001 {
             self.dp = dp;
             self.home_surf = Surface::new(1, 1);
+            self.hs_fresh = false;
             self.dirty = true;
         }
     }
@@ -1545,12 +1548,16 @@ impl System {
                     if hs.w != self.w {
                         hs = Surface::new(self.w, self.h);
                     }
-                    self.draw_home(&mut hs);
+                    if !self.hs_fresh || hs.w != self.w {
+                        self.draw_home(&mut hs);
+                        self.hs_fresh = true;
+                    }
                     scr.rrect(0.0, 0.0, w, h, 0.0, th.bg0);
                     let s = 1.0 - 0.06 * t;
                     scr.blit_scaled(&hs, w * (1.0 - s) / 2.0, h * (1.0 - s) / 2.0, w * s, h * s, 0.0, 1.0 - 0.5 * t);
                     self.home_surf = hs;
                 } else {
+                    self.hs_fresh = false;
                     self.draw_home(&mut scr);
                 }
             }
@@ -1768,6 +1775,7 @@ impl System {
             }
         }
         self.home_surf = hs;
+        self.hs_fresh = false;
         if sw > 0.8 {
             let a = (sw - 0.8) * 5.0;
             ctext(g, "swipe a card up to close", w / 2.0, h - self.d(34.0), self.d(11.0), mul_alpha(th.subtext, a));
