@@ -272,7 +272,7 @@ fn twofiveone_2048_responds_to_swipes() {
     r.sys.launch("2048", "", None);
     r.run(60);
     let a = r.checksum();
-    r.swipe(500.0, 400.0, 200.0, 400.0, 8);
+    r.swipe(450.0, 345.0, 260.0, 345.0, 8);
     r.run(30);
     assert_ne!(a, r.checksum(), "board changed after swipe");
 }
@@ -630,4 +630,34 @@ fn kaios_look() {
     r.swipe(1078.0, 1200.0, 500.0, 1200.0, 12);
     r.run(30);
     r.png("kai_recents.png");
+}
+
+/// Launches every built-in app inside the KaiOS chrome, pokes it with keys, and writes build/shots/app_*.png.
+#[test]
+fn kaios_apps() {
+    let mut r = Rig::new(1080, 2400);
+    r.sys.set_density(2.75);
+    r.sys.set_insets(84.0, 0.0, 0.0, 0.0);
+    r.run(90);
+    r.unlock();
+    r.run(30);
+    let apps = ["files", "store", "music", "media", "gallery", "installer", "calculator", "snake", "blocks", "clocknotes", "2048", "chess", "ludo", "cards", "browser"];
+    for id in apps {
+        r.sys.launch(id, "", None);
+        r.run(45);
+        if id == "snake" || id == "blocks" {
+            r.key(Key::Right);
+            r.run(20);
+        }
+        if id == "calculator" {
+            for c in [Key::Char('7'), Key::Char('*'), Key::Char('6'), Key::Char('=')] {
+                r.key(c);
+            }
+        }
+        r.png(&format!("app_{}.png", id));
+        r.key(Key::Back);
+        r.run(30);
+        r.key(Key::Home);
+        r.run(20);
+    }
 }

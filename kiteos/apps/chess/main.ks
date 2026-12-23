@@ -210,7 +210,9 @@ function boardOps(S) {
   return ops;
 }
 
+function onSoftkey(k) { if (k == 'center') { humanWhite = true; newGame(); return true; } if (k == 'right') { undo(); return true; } return false; }
 function render() {
+  kite.chrome({ title: 'Chess', soft: ['Back', 'NEW GAME', 'Undo'] });
   var S = boardSize();
   var kids = [
     { type: 'row', align: 'center', gap: 6, padding: [8, 10, 2, 10], children: [

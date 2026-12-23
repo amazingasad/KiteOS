@@ -5,10 +5,24 @@
 var __ch = null;
 kite.chrome = function (o) { __ch = o; };
 
+var __prevh = 96;
+function __chh(c) {
+  if (!c || c.hide) return 0;
+  return 54 + (c.soft ? 42 : 0) + ((c.tabs && c.tabs.length) ? 38 : 0);
+}
+// kite.size is the content area (surface minus title bar, tabs and softkey bar); kite.full is the whole surface.
 function __frame() {
-  __ch = null;
-  var v = render();
-  var c = __ch || {};
+  var v = null, c = {};
+  for (var pass = 0; pass < 2; pass++) {
+    kite.size.w = kite.full.w;
+    kite.size.h = kite.full.h - __prevh;
+    __ch = null;
+    v = render();
+    c = __ch || {};
+    var h = __chh(c);
+    if (h == __prevh) break;
+    __prevh = h;
+  }
   if (c.hide) return v;
   return __wrap(v, c);
 }

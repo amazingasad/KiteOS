@@ -44,12 +44,7 @@ function start() {
   kite.invalidate();
 }
 
-function header(t, back) {
-  return { type: 'row', align: 'center', gap: 8, padding: [10, 12, 6, 12], children: [
-    back ? { type: 'button', variant: 'ghost', text: '<', onTap: function () { onBack(); } } : { type: 'icon', name: 'download', size: 22, color: 'accent' },
-    { type: 'text', text: t, size: 22, bold: true, flex: 1 }
-  ] };
-}
+function header(t, back) { kite.chrome({ title: t, soft: ['Back', '', ''] }); return { type: 'spacer', h: 0 }; }
 
 function appIcon(color, icon) {
   return { type: 'stack', w: 64, h: 64, children: [

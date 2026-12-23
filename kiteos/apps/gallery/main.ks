@@ -120,7 +120,7 @@ function gridView() {
     })(a);
   }
   return { type: 'column', children: [
-    { type: 'row', align: 'center', padding: [10, 12, 4, 12], children: [{ type: 'text', text: 'Gallery', size: 22, bold: true, flex: 1 }, { type: 'text', text: fl.length + ' photos', size: 11, color: 'subtext' }] },
+    { type: 'row', align: 'center', padding: [6, 14, 0, 14], children: [{ type: 'spacer', flex: 1 }, { type: 'text', text: fl.length + ' photos', size: 10.5, color: 'subtext' }] },
     { type: 'scroll', dir: 'h', id: 'albums', h: 44, padding: [4, 12], gap: 6, children: chips },
     fl.length == 0 ? { type: 'text', text: 'No photos yet. Put images in /home/Pictures.', color: 'subtext', padding: 16 } :
     { type: 'scroll', id: 'grid-' + albumIdx, flex: 1, padding: [6, 12, 12, 12], gap: 6, children: rows }
@@ -227,4 +227,9 @@ function viewerView() {
   return { type: 'stack', children: layers };
 }
 
-function render() { return view == 'viewer' && files().length ? viewerView() : gridView(); }
+function onAction() { kite.launch('files', { path: '/home/Downloads' }); }
+function render() {
+  if (view == 'viewer' && files().length) { kite.chrome({ hide: true }); return viewerView(); }
+  kite.chrome({ title: 'Gallery', soft: ['Back', 'VIEW', 'Import'], action: 'plus' });
+  return gridView();
+}

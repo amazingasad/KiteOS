@@ -153,15 +153,19 @@ function miniPlayer() {
   ] };
 }
 
-function tabsBar() {
-  var t = [['library', 'Library'], ['queue', 'Queue ' + queue.length], ['playlists', 'Playlists']], b = [];
-  for (var i = 0; i < t.length; i++) (function (x) { b.push({ type: 'button', variant: (tab == x[0] || (tab == 'playlist' && x[0] == 'playlists')) ? 'primary' : 'normal', text: x[1], flex: 1, onTap: function () { tab = x[0]; kite.invalidate(); } }); })(t[i]);
-  return { type: 'row', gap: 6, padding: [2, 12, 6, 12], children: b };
+var MTABS = ['library', 'queue', 'playlists'];
+function tabsBar() { return { type: 'spacer', h: 0 }; }
+function head(t, right) { return { type: 'spacer', h: 0 }; }
+function onTab(i) { tab = MTABS[i]; kite.invalidate(); }
+function musicChrome() {
+  if (tab == 'now') kite.chrome({ title: 'Now Playing', soft: ['Back', playing ? 'PAUSE' : 'PLAY', 'Queue'] });
+  else kite.chrome({ title: tab == 'playlist' ? plName : 'Music Player', tabs: tab == 'playlist' ? null : ['Library', 'Queue ' + queue.length, 'Playlists'], tab: tab == 'queue' ? 1 : tab == 'playlists' ? 2 : 0, soft: ['Back', qi >= 0 ? (playing ? 'PAUSE' : 'PLAY') : 'SELECT', qi >= 0 ? 'Now' : 'Next Tab'] });
 }
-function head(t, right) {
-  return { type: 'row', align: 'center', gap: 8, padding: [10, 12, 6, 12], children: [{ type: 'icon', name: 'music', size: 22, color: 'accent' }, { type: 'text', text: t, size: 22, bold: true, flex: 1 }, right || { type: 'spacer', w: 0 }] };
+function onSoftkey(k) {
+  if (k == 'center' && qi >= 0) { toggle(); return true; }
+  if (k == 'right' && qi >= 0) { tab = tab == 'now' ? 'queue' : 'now'; kite.invalidate(); return true; }
+  return false;
 }
-
 function libraryList() {
   var rows = [];
   if (!lib.length) return [{ type: 'column', align: 'center', gap: 6, padding: 30, children: [{ type: 'icon', name: 'music', size: 40, color: 'subtext' }, { type: 'text', text: 'No music found. Put .wav files in /home/Music.', color: 'subtext', textAlign: 'center' }, { type: 'button', text: 'Open Files', onTap: function () { kite.launch('files', { path: '/home/Music' }); } }] }];
@@ -247,6 +251,7 @@ function newPlDialog() {
 function makePl() { var n = (newPl || '').trim(); if (!n) { kite.toast('Enter a name'); return; } if (!playlists[n]) playlists[n] = []; newPl = null; save(); kite.invalidate(); }
 
 function render() {
+  musicChrome();
   var main;
   if (tab == 'now') main = nowPlaying();
   else {

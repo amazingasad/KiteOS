@@ -311,14 +311,15 @@ function setupView() {
     })(c);
   }
   return { type: 'column', padding: 16, gap: 10, children: [
-    { type: 'text', text: 'Ludo', size: 30, bold: true, color: 'accent' },
     { type: 'text', text: 'Choose who plays each colour.', color: 'subtext', size: 12 },
     { type: 'card', padding: 8, children: rows },
     { type: 'button', variant: 'primary', text: 'Start game', onTap: newGame }
   ] };
 }
 
+function onSoftkey(k) { if (k == 'right') { phase = 'setup'; kite.invalidate(); return true; } return false; }
 function render() {
+  kite.chrome({ title: 'Ludo', soft: ['Back', 'ROLL', 'Menu'] });
   if (phase == 'setup') return setupView();
   var S = boardSize();
   var tc = COLS[turn];

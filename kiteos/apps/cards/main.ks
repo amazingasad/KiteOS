@@ -259,7 +259,9 @@ function hlView() {
   ] };
 }
 
+function onSoftkey(k) { if (k == 'center') { deal(); return true; } if (k == 'right') { undo(); return true; } return false; }
 function render() {
+  kite.chrome({ title: mode == 'solitaire' ? 'Solitaire' : 'High-Low', soft: ['Back', 'DEAL', 'Undo'] });
   var tabs = { type: 'row', gap: 6, align: 'center', padding: [6, 8, 4, 8], children: [
     { type: 'button', variant: mode == 'solitaire' ? 'primary' : 'ghost', text: 'Solitaire', onTap: function () { mode = 'solitaire'; kite.invalidate(); } },
     { type: 'button', variant: mode == 'highlow' ? 'primary' : 'ghost', text: 'High-Low', onTap: function () { mode = 'highlow'; kite.invalidate(); } },

@@ -3,6 +3,7 @@
 Update this file and the README (feature list, screenshots, limitations) with every OS change.
 
 ## Unreleased (v2.1 in progress)
+- New apps: **Calculator** (own expression parser, keys + D-pad), **Snake Classic**, **KaiBlocks** (ghost piece, levels, swipe/D-pad), **Clock & Notes** (tabs: Clock, Stopwatch, Timer, Notes). All existing apps moved onto the KaiOS chrome (title bar, tabs, softkeys): Files (Host Imports/Home/Media/System tabs, Export via `kite.host.export`), Store, Music, Media, Gallery, Installer, 2048, Chess, Ludo, Cards. `kite.full` gives the whole surface size; `kite.size` excludes the chrome. Browser accepts `{"focus":"address"}`.
 - KaiOS 4.0 look for big screens: new violet/teal palette, wallpaper with curved shapes (3 variants, cached), big clock + date, search pill, four gradient widget cards, left dock, edit button (cycles wallpaper), bottom system bar (mic/back, battery-fill clock pill, SIM chips, wifi), All Apps drawer (focused app name as title, softkey bar), volume HUD. All geometry derives from one unit computed from viewport, DPI and safe areas.
 - App chrome (`prelude.ks`, loaded into every app): purple title bar with back circle, optional tab strip and Home/SELECT/Next-Tab style softkey bar. Apps describe it with `kite.chrome({title, soft, tabs, tab, action, hide})` and the hooks `onSoftkey`, `onTab`, `onAction`.
 - D-pad / keyboard navigation for every app: arrows move a focus ring between controls (scrolls into view), Left/Right adjust sliders or switch tabs, Enter activates, `onKey` returning true keeps keys for games.

@@ -123,21 +123,18 @@ function matches(a) {
   return !q || a.name.toLowerCase().indexOf(q) >= 0 || (a.summary || '').toLowerCase().indexOf(q) >= 0 || (a.category || '').toLowerCase().indexOf(q) >= 0;
 }
 
-function tabsBar() {
-  var ups = updates().length;
-  var t = [['featured', 'Featured'], ['categories', 'Categories'], ['updates', ups ? 'Updates (' + ups + ')' : 'Updates']], b = [];
-  for (var i = 0; i < t.length; i++) (function (x) { b.push({ type: 'button', variant: tab == x[0] ? 'primary' : 'normal', text: x[1], flex: 1, onTap: function () { tab = x[0]; cat = ''; query = ''; searching = false; kite.invalidate(); } }); })(t[i]);
-  return { type: 'row', gap: 6, padding: [2, 12, 6, 12], children: b };
+var STABS = ['featured', 'categories', 'updates'];
+function tabsBar() { return { type: 'spacer', h: 0 }; }
+function onTab(i) { tab = STABS[i]; cat = ''; query = ''; searching = false; kite.invalidate(); }
+function onAction() { reload(); }
+function storeChrome() {
+  var idx = tab == 'categories' ? 1 : tab == 'updates' ? 2 : 0;
+  if (tab == 'detail' && detail) kite.chrome({ title: detail.name, soft: ['Back', 'SELECT', ''] });
+  else kite.chrome({ title: 'KiteStore', tabs: ['Featured', 'Categories', 'Updates' + (updates().length ? ' (' + updates().length + ')' : '')], tab: idx, soft: ['Back', 'SELECT', 'Next Tab'], action: 'refresh' });
 }
 function updates() { var o = []; if (!catalog) return o; for (var i = 0; i < catalog.apps.length; i++) if (stateOf(catalog.apps[i]) == 'update') o.push(catalog.apps[i]); return o; }
 
-function header() {
-  return { type: 'row', align: 'center', gap: 8, padding: [10, 12, 6, 12], children: [
-    { type: 'icon', name: 'bag', size: 22, color: 'accent' },
-    { type: 'column', flex: 1, children: [{ type: 'text', text: 'Store', size: 22, bold: true }, { type: 'text', text: catalog ? catalog.name + (loadError == 'offline' ? ' (offline copy)' : '') : adapter().label, size: 10, color: 'subtext' }] },
-    { type: 'button', variant: 'ghost', text: 'Refresh', onTap: reload }
-  ] };
-}
+function header() { return { type: 'spacer', h: 0 }; }
 function searchBox() {
   return { type: 'row', padding: [0, 12, 6, 12], children: [{ type: 'input', id: 'q', flex: 1, value: query, placeholder: 'Search apps', onChange: function (v) { query = v; kite.invalidate(); } }] };
 }
@@ -189,6 +186,7 @@ function detailView() {
 }
 
 function render() {
+  storeChrome();
   if (loading && !catalog) return { type: 'column', children: [header(), { type: 'column', flex: 1, align: 'center', justify: 'center', gap: 8, children: [{ type: 'progress', value: 0.4, h: 6, w: 160 }, { type: 'text', text: 'Loading catalog…', color: 'subtext' }] }] };
   if (!catalog) return { type: 'column', children: [header(), { type: 'column', flex: 1, align: 'center', justify: 'center', gap: 10, padding: 24, children: [
     { type: 'icon', name: 'wifi', size: 44, color: 'subtext' },

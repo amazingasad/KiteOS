@@ -91,6 +91,7 @@ pub enum Req {
     Screenshot,
     Lock,
     Recents,
+    HostExport(String, Vec<u8>),
 }
 
 pub struct HttpReq {
@@ -539,6 +540,9 @@ impl App {
                 let sz = k.get("size");
                 sz.set("w", Value::Num(lw as f64));
                 sz.set("h", Value::Num(lh as f64));
+                let fu = k.get("full");
+                fu.set("w", Value::Num(lw as f64));
+                fu.set("h", Value::Num(lh as f64));
             }
             let mut sh = self.sh.borrow_mut();
             sh.lw = lw as f32;
@@ -1623,6 +1627,7 @@ impl App {
             let (lw, lh) = (floorf(self.surf.lw() + 0.5) as f64, floorf(self.surf.lh() + 0.5) as f64);
             let size = Value::obj_from(vec![("w", num(lw)), ("h", num(lh))]);
             kite.borrow_mut().insert("size".into(), size);
+            kite.borrow_mut().insert("full".into(), Value::obj_from(vec![("w", num(lw)), ("h", num(lh))]));
             let t = Value::obj_from(vec![
                 ("dark", Value::Bool(th.dark)),
                 ("accent", Value::string(hex(th.accent))),
@@ -2109,6 +2114,22 @@ impl App {
                 Ok(Value::Undef)
             });
             kite.borrow_mut().insert("system".into(), Value::Obj(so));
+            // host bridge: hand a file to the host device (KiteRunner / Android) or the dev host
+            let host = Value::new_obj();
+            let sy = sys.clone();
+            def!(host, "export", move |_, _, a| {
+                let p = s_arg(a, 0);
+                let data = sy.borrow().vfs.read(&p);
+                match data {
+                    Some(d) => {
+                        let name = p.rsplit('/').next().unwrap_or("file").to_string();
+                        sy.borrow_mut().reqs.push(Req::HostExport(name, d));
+                        Ok(Value::Bool(true))
+                    }
+                    None => Ok(Value::Bool(false)),
+                }
+            });
+            kite.borrow_mut().insert("host".into(), Value::Obj(host));
         }
 
         // --- audio

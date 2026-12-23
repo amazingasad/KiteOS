@@ -168,14 +168,11 @@ function videoList() {
   return { type: 'scroll', flex: 1, padding: 12, gap: 8, children: rows.length ? rows : [{ type: 'text', text: 'No video found in /media/video', color: 'subtext' }] };
 }
 
+function onTab(i) { tab = i == 0 ? 'music' : 'video'; kite.invalidate(); }
 function render() {
   if (vid) return videoPlayer();
+  kite.chrome({ title: 'Media Player', tabs: ['Music', 'Video'], tab: tab == 'music' ? 0 : 1, soft: ['Back', 'PLAY', 'Next Tab'] });
   return { type: 'column', children: [
-    { type: 'row', gap: 6, align: 'center', padding: [10, 12, 4, 12], children: [
-      { type: 'text', text: 'Media', size: 22, bold: true, flex: 1 },
-      { type: 'button', variant: tab == 'music' ? 'primary' : 'ghost', text: 'Music', onTap: function () { tab = 'music'; kite.invalidate(); } },
-      { type: 'button', variant: tab == 'video' ? 'primary' : 'ghost', text: 'Video', onTap: function () { tab = 'video'; kite.invalidate(); } }
-    ] },
     tab == 'music' ? musicView() : videoList()
   ] };
 }

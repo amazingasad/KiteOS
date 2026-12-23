@@ -119,10 +119,11 @@ function onTick(dt) {
 
 function onKey(e) {
   var k = e.key;
-  if (k == 'ArrowLeft' || k == 'a') move(0);
-  else if (k == 'ArrowRight' || k == 'd') move(1);
-  else if (k == 'ArrowUp' || k == 'w') move(2);
-  else if (k == 'ArrowDown' || k == 's') move(3);
+  if (k == 'ArrowLeft' || k == 'a') { move(0); return true; }
+  if (k == 'ArrowRight' || k == 'd') { move(1); return true; }
+  if (k == 'ArrowUp' || k == 'w') { move(2); return true; }
+  if (k == 'ArrowDown' || k == 's') { move(3); return true; }
+  return false;
 }
 
 function onPan(e) {
@@ -172,14 +173,14 @@ function scoreBox(label, v) {
   ] };
 }
 
+function onSoftkey(k) { if (k == 'center') { newGame(); return true; } return false; }
 function render() {
+  kite.chrome({ title: '2048 Tile', soft: ['Back', 'NEW GAME', ''] });
   var w = kite.size.w, h = kite.size.h;
-  var S = Math.min(w - 24, h - 112);
+  var S = Math.min(w - 24, h - 96);
   var kids = [
     { type: 'row', gap: 8, align: 'center', padding: [10, 12, 4, 12], children: [
-      { type: 'text', text: '2048', size: 28, bold: true, color: 'accent', flex: 1 },
-      scoreBox('SCORE', score), scoreBox('BEST', Math.max(best, score)),
-      { type: 'button', variant: 'primary', text: 'New', onTap: newGame }
+      scoreBox('SCORE', score), { type: 'spacer', flex: 1 }, scoreBox('BEST', Math.max(best, score))
     ] },
     { type: 'row', justify: 'center', padding: [4, 0, 0, 0], children: [
       { type: 'canvas', w: S, h: S, ops: boardOps(S), onPan: onPan }

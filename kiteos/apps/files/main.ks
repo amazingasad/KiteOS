@@ -200,13 +200,39 @@ function topBar() {
       { type: 'scroll', dir: 'h', h: 44, padding: [2, 12], gap: 4, children: btns }
     ] };
   }
-  return { type: 'row', align: 'center', gap: 8, padding: [10, 12, 4, 12], children: [
-    cwd != HOME && cwd != '/' ? { type: 'button', variant: 'ghost', text: '<', onTap: function () { cwd = parent(cwd); kite.invalidate(); } } : { type: 'icon', name: 'folder', size: 22, color: 'accent' },
-    { type: 'column', flex: 1, children: [
-      { type: 'text', text: cwd == HOME ? 'Files' : base(cwd), size: 22, bold: true },
-      { type: 'text', text: crumbs(), size: 10, color: 'subtext' }
-    ] },
-    writable(cwd) ? { type: 'button', variant: 'primary', text: '+ New', onTap: function () { dlg = { type: 'new' }; kite.invalidate(); } } : { type: 'spacer', w: 0 }
+  return { type: 'row', align: 'center', gap: 8, padding: [8, 14, 6, 14], bg: 'raised', children: [
+    { type: 'icon', name: 'folder', size: 16, color: 'accent' },
+    { type: 'text', text: crumbs(), size: 10.5, color: 'subtext', flex: 1 }
+  ] };
+}
+
+var ROOTS = [['Host Imports', '/home/Downloads'], ['Home', '/home'], ['Media', '/media'], ['System', '/apps']];
+function rootIdx() {
+  if (cwd.indexOf('/home/Downloads') == 0) return 0;
+  if (cwd.indexOf('/media') == 0) return 2;
+  if (cwd.indexOf('/apps') == 0 || cwd == '/' || cwd.indexOf('/system') == 0) return 3;
+  return 1;
+}
+function onTab(i) { cwd = ROOTS[i][1]; sel = {}; selMode = false; kite.invalidate(); }
+function onAction() { if (writable(cwd)) { dlg = { type: 'new' }; kite.invalidate(); } else kite.toast('This folder is read-only'); }
+function onSoftkey(k) {
+  if (k == 'right' && !textView && !detail) {
+    var n = selected();
+    if (n.length == 1 && !kite.fs.stat(join(cwd, n[0])).isDir) {
+      kite.toast(kite.host.export(join(cwd, n[0])) ? 'Sent to the host device' : 'Host export is not available here');
+    } else kite.toast('Long-press a file, then choose Export');
+    return true;
+  }
+  return false;
+}
+function hostBanner() {
+  return { type: 'column', gap: 8, padding: 12, radius: 14, bg: 'raised', children: [
+    { type: 'text', text: 'Host Bridge: Android document picker / ADB to /home/Downloads', size: 12, bold: true, color: 'accent' },
+    { type: 'text', text: 'Files you send from the host phone (KiteRunner menu: Send file to OS) or push with adb land here. Export sends the selected file back to the host.', size: 10.5, color: 'subtext' },
+    { type: 'row', gap: 8, children: [
+      { type: 'button', variant: 'primary', text: 'Import File', onTap: function () { kite.toast('In KiteRunner: menu > Send file to OS'); } },
+      { type: 'button', text: 'Export', onTap: function () { onSoftkey('right'); } }
+    ] }
   ] };
 }
 
@@ -219,6 +245,7 @@ function browse() {
       { type: 'button', text: 'Installed apps', onTap: function () { cwd = '/apps'; kite.invalidate(); } }
     ] });
   }
+  if (cwd == '/home/Downloads') rows.unshift(hostBanner());
   for (var i = 0; i < es.length; i++) rows.push(row(es[i]));
   if (es.length == 0) rows.push({ type: 'column', align: 'center', gap: 6, padding: 30, children: [{ type: 'icon', name: 'folder', size: 40, color: 'subtext' }, { type: 'text', text: 'This folder is empty', color: 'subtext' }] });
   var kids = [topBar(), { type: 'scroll', id: 'list-' + cwd, flex: 1, padding: [4, 12, 12, 12], gap: 2, children: rows }];
@@ -291,6 +318,8 @@ function dialog() {
 }
 
 function render() {
+  if (textView || detail || selMode || dlg) kite.chrome({ title: textView ? base(textView.path) : detail ? 'Details' : selMode ? selected().length + ' selected' : 'File Manager', soft: ['Back', '', ''] });
+  else kite.chrome({ title: 'File Manager', tabs: ROOTS.map(function (r) { return r[0]; }), tab: rootIdx(), soft: ['Back', 'OPEN', 'Export'], action: 'plus' });
   var main = textView ? textScreen() : detail ? detailScreen() : browse();
   return dlg ? { type: 'stack', children: [main, dialog()] } : main;
 }

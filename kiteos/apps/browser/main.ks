@@ -39,8 +39,9 @@ function onStart(args) {
   downloads = readJson('downloads.json', []);
   var first = (args && args.url) ? args.url : kite.storage.get('last', HOME);
   newTab(first, true);
+  if (args && args.focus == 'address') { addr = ''; editing = true; }
 }
-function onNewArgs(args) { if (args && args.url) { newTab(args.url, false); screen = 'web'; kite.invalidate(); } }
+function onNewArgs(args) { if (args && args.focus == 'address') { addr = ''; editing = true; screen = 'web'; kite.invalidate(); } if (args && args.url) { newTab(args.url, false); screen = 'web'; kite.invalidate(); } }
 function onDestroy() { for (var i = 0; i < tabs.length; i++) kite.web.destroy(tabs[i].page); }
 
 // ------------------------------------------------------------------ tabs
@@ -369,6 +370,7 @@ function dialog() {
 }
 
 function render() {
+  kite.chrome({ hide: true });
   var main = screen == 'tabs' ? tabsScreen() : screen == 'bookmarks' ? bookmarksScreen() : screen == 'history' ? historyScreen() :
     screen == 'downloads' ? downloadsScreen() : screen == 'site' ? siteScreen() : webScreen();
   var layers = [main];

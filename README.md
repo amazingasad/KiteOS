@@ -49,6 +49,10 @@ Rendered headlessly by the real OS code (`kiteos/core/tests/shell_tests.rs`, `ph
 |---|---|---|---|
 | ![2048](docs/images/2048.png) | ![Chess](docs/images/chess.png) | ![Ludo](docs/images/ludo.png) | ![Cards](docs/images/cards.png) |
 
+| Calculator | Snake Classic | KaiBlocks | Clock & Notes | All Apps | N9 back |
+|---|---|---|---|---|---|
+| ![Calculator](docs/images/calculator.png) | ![Snake](docs/images/snake.png) | ![Blocks](docs/images/blocks.png) | ![Clock & Notes](docs/images/clocknotes.png) | ![Drawer](docs/images/drawer.png) | ![N9 back](docs/images/n9back.png) |
+
 ## What is in the box (v2.1)
 Kernel (AArch64, QEMU virt) · HAL (hardware + virtual) · memory manager · cooperative scheduler · KFS1 filesystem ·
 2D vector compositor with a vector font (crisp at any density) · gesture recogniser + spring animation · virtio input/net · audio mixer · TCP/IP + HTTP client ·
@@ -59,7 +63,7 @@ KiteScript interpreter (with Promises and async/await) + declarative UI · shell
 Apps: **Browser** (tabs, search bar, history, bookmarks, downloads, permission prompts, site data; HTML5 subset with CSS variables, grid and flexbox, `fetch`, async/await, localStorage, cookies),
 **Files** (own storage tree: create/rename/move/copy/delete, inspector), **Gallery** (albums, viewer, zoom, delete/save to Files), **Music** (queue, playlists, background playback),
 **Installer** (sideload `.kapp` packages with permission review and rollback), **Store** (catalog-driven storefront, pluggable server adapter), **Settings** (tabbed: Network, Display, Sound, Gestures, Security, System, Storage),
-Media (audio + video), 2048, Chess, Ludo, Cards.
+Media (audio + video), **Calculator** (precedence parser), **Clock & Notes** (world clock, stopwatch, timer, notes), **Snake Classic**, **KaiBlocks**, 2048, Chess, Ludo, Cards.
 
 **KiteRunner** runs the same ROM ZIP edge-to-edge on any Android phone: native or scaled resolution, device profiles, rotate, FPS overlay, hardware keyboard, snapshots, and file transfer in/out of the OS.
 

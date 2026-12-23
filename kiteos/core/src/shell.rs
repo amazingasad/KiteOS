@@ -626,6 +626,7 @@ impl System {
                 }
                 Req::Vibrate(ms) => self.hal.vibrate(ms),
                 Req::Recents => self.open_recents(),
+                Req::HostExport(n, d) => self.hal.host_export(&n, &d),
                 Req::Screenshot => self.screenshot(),
                 Req::Lock => self.lock(),
             }
