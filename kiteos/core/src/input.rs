@@ -116,6 +116,8 @@ pub struct GestureRecognizer {
     pub w: f32,
     pub h: f32,
     pub dp: f32,
+    /// Side edge zone as a fraction of the width (0 = default 22 dp).
+    pub side_frac: f32,
     mode: Mode,
     p: [Option<Pointer>; 2],
     vt: VelocityTracker,
@@ -137,6 +139,7 @@ impl GestureRecognizer {
             dp,
             mode: Mode::Idle,
             p: [None, None],
+            side_frac: 0.0,
             vt: VelocityTracker::new(),
             last_tap_t: 0,
             last_tap_x: -1000.0,
@@ -164,14 +167,15 @@ impl GestureRecognizer {
 
     fn start_edge(&self, x: f32, y: f32) -> Option<Edge> {
         let z = self.edge_zone();
+        let zs = if self.side_frac > 0.0 { maxf(z, self.w * self.side_frac) } else { z };
         // prefer bottom/top over left/right when both: corners handled separately
         if y >= self.h - z {
             Some(Edge::Bottom)
         } else if y <= z {
             Some(Edge::Top)
-        } else if x <= z {
+        } else if x <= zs {
             Some(Edge::Left)
-        } else if x >= self.w - z {
+        } else if x >= self.w - zs {
             Some(Edge::Right)
         } else {
             None

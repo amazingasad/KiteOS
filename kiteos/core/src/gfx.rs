@@ -636,10 +636,15 @@ impl Surface {
 
     /// Scaled blit with 4-tap filtering and rounded-corner mask.
     pub fn blit_scaled(&mut self, src: &Surface, dx: f32, dy: f32, dw: f32, dh: f32, radius: f32, alpha: f32) {
+        self.blit_crop(src, 1.0, dx, dy, dw, dh, radius, alpha);
+    }
+
+    /// Like `blit_scaled` but only the top `hfrac` of the source is shown (recents tiles).
+    pub fn blit_crop(&mut self, src: &Surface, hfrac: f32, dx: f32, dy: f32, dw: f32, dh: f32, radius: f32, alpha: f32) {
         if self.k != 1.0 {
             let k = self.k;
             self.k = 1.0;
-            self.blit_scaled(src, dx * k, dy * k, dw * k, dh * k, radius * k, alpha);
+            self.blit_crop(src, hfrac, dx * k, dy * k, dw * k, dh * k, radius * k, alpha);
             self.k = k;
             return;
         }
@@ -648,7 +653,7 @@ impl Surface {
         }
         // settled windows: snap to the pixel grid so the 1:1 row-copy path is taken
         let (mut dx, mut dy) = (dx, dy);
-        let snap = absf(dw - src.w as f32) <= 4.0 && absf(dh - src.h as f32) <= 4.0;
+        let snap = hfrac >= 0.999 && absf(dw - src.w as f32) <= 4.0 && absf(dh - src.h as f32) <= 4.0;
         if snap {
             dx = floorf(dx + 0.5);
             dy = floorf(dy + 0.5);
@@ -658,7 +663,7 @@ impl Surface {
         let ix0 = (floorf(dx) as i32).max(self.clip.x0);
         let ix1 = (ceilf(dx + dw) as i32).min(self.clip.x1);
         let kx = if snap { 1.0 } else { src.w as f32 / dw };
-        let ky = if snap { 1.0 } else { src.h as f32 / dh };
+        let ky = if snap { 1.0 } else { src.h as f32 * hfrac / dh };
         let r = minf(radius, minf(dw, dh) / 2.0);
         let a256 = (clampf(alpha, 0.0, 1.0) * 255.0) as u32;
         if a256 == 0 {

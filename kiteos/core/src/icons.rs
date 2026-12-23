@@ -130,6 +130,32 @@ pub fn draw_icon(g: &mut Surface, name: &str, cx: f32, cy: f32, s: f32, c: Argb)
             g.rrect(a, b, 13.0 * u, 12.0 * u, 3.0 * u, c);
             g.polygon(&[p(17.0, 10.0), p(22.0, 6.5), p(22.0, 17.5), p(17.0, 14.0)], c);
         }
+        "mic" => {
+            g.rrect(x0 + 9.0 * u, y0 + 3.0 * u, 6.0 * u, 11.0 * u, 3.0 * u, c);
+            let (ax, ay) = p(5.5, 11.0);
+            let (bx, by) = p(5.5, 13.0);
+            g.line(ax, ay, bx, by, lw, c);
+            let (cx2, cy2) = p(18.5, 11.0);
+            let (dx2, dy2) = p(18.5, 13.0);
+            g.line(cx2, cy2, dx2, dy2, lw, c);
+            line(g, (5.5, 13.0), (8.0, 16.5));
+            line(g, (8.0, 16.5), (12.0, 18.0));
+            line(g, (12.0, 18.0), (16.0, 16.5));
+            line(g, (16.0, 16.5), (18.5, 13.0));
+            line(g, (12.0, 18.0), (12.0, 21.0));
+            line(g, (8.5, 21.0), (15.5, 21.0));
+        }
+        "scan" => {
+            for (sx, sy) in [(1.0f32, 1.0f32), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)] {
+                let cx = 12.0 + sx * 9.0;
+                let cy = 12.0 + sy * 9.0;
+                line(g, (cx, cy), (cx - sx * 4.5, cy));
+                line(g, (cx, cy), (cx, cy - sy * 4.5));
+            }
+            for k in 0..3 {
+                line(g, (8.5 + k as f32 * 3.5, 8.0), (8.5 + k as f32 * 3.5, 16.0));
+            }
+        }
         "grid" => {
             for i in 0..2 {
                 for j in 0..2 {

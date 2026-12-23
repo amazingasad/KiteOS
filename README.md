@@ -52,12 +52,13 @@ Rendered headlessly by the real OS code (`kiteos/core/tests/shell_tests.rs`, `ph
 ## What is in the box (v2.1)
 Kernel (AArch64, QEMU virt) · HAL (hardware + virtual) · memory manager · cooperative scheduler · KFS1 filesystem ·
 2D vector compositor with a vector font (crisp at any density) · gesture recogniser + spring animation · virtio input/net · audio mixer · TCP/IP + HTTP client ·
-KiteScript interpreter (with Promises and async/await) + declarative UI · shell (launcher, status bar, shade, quick settings, lock screen, switcher, keyboard) ·
+KiteScript interpreter (with Promises and async/await) + declarative UI · shell (KaiOS-4.0-style big-screen home with clock, search pill, widget cards and dock, bottom system bar, All Apps drawer, volume HUD, shade, quick settings, lock screen, BlackBerry-style recents, keyboard) ·
+**gestures**: Nokia N9 edge-swipe back with spring resistance, BlackBerry Classic recents tile grid (right-edge swipe or slow bottom-edge pull; swipe a tile up to close, Clear All, arrow-key cycling), **D-pad / keyboard navigation** everywhere (focus ring, Left/Right switches tabs, Enter activates, softkey bars) ·
 **full-screen layout** driven by host size, density and safe-area insets.
 
 Apps: **Browser** (tabs, search bar, history, bookmarks, downloads, permission prompts, site data; HTML5 subset with CSS variables, grid and flexbox, `fetch`, async/await, localStorage, cookies),
 **Files** (own storage tree: create/rename/move/copy/delete, inspector), **Gallery** (albums, viewer, zoom, delete/save to Files), **Music** (queue, playlists, background playback),
-**Installer** (sideload `.kapp` packages with permission review and rollback), **Store** (catalog-driven storefront, pluggable server adapter), **Settings** (display size, storage, browser data, store feed, about),
+**Installer** (sideload `.kapp` packages with permission review and rollback), **Store** (catalog-driven storefront, pluggable server adapter), **Settings** (tabbed: Network, Display, Sound, Gestures, Security, System, Storage),
 Media (audio + video), 2048, Chess, Ludo, Cards.
 
 **KiteRunner** runs the same ROM ZIP edge-to-edge on any Android phone: native or scaled resolution, device profiles, rotate, FPS overlay, hardware keyboard, snapshots, and file transfer in/out of the OS.

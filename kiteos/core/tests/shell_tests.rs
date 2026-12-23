@@ -296,7 +296,8 @@ fn full_screen_phone_with_cutout_and_density() {
     r.sys.set_insets(84.0, 0.0, 0.0, 0.0);
     r.run(90);
     assert!((r.sys.dp - 2.75).abs() < 0.2, "density follows the host, got {}", r.sys.dp);
-    assert!(r.sys.app_rect().y >= 84.0 + 26.0 * r.sys.dp - 1.0, "apps start below cutout + status bar");
+    assert!(r.sys.app_rect().y >= 84.0 - 1.0, "apps start below the cutout");
+    assert!(r.sys.app_rect().y + r.sys.app_rect().h <= 2400.0 - 56.0 * r.sys.dp + 1.0, "apps end above the system bar");
     r.unlock();
     r.png("home-phone.png");
     r.sys.launch("settings", "", None);
@@ -570,4 +571,63 @@ fn bench_scroll() {
         r.touch(0, 540.0, 1800.0 - i as f32 * 20.0, Phase::Move);
         r.run(1);
     }
+}
+
+impl Rig {
+    fn key(&mut self, k: Key) {
+        let t = self.hal.borrow().clock_ms;
+        let _ = t;
+        self.hal.borrow_mut().push_input(InputEvent::Key(KeyEvent { key: k, pressed: true }));
+        self.run(4);
+    }
+}
+
+/// Look at the KaiOS-style shell: `cargo test --release -p kite-core --test shell_tests kaios_look`
+#[test]
+fn kaios_look() {
+    let mut r = Rig::new(1080, 2400);
+    r.sys.set_density(2.75);
+    r.sys.set_insets(84.0, 0.0, 0.0, 84.0 * 0.0);
+    r.run(90);
+    r.unlock();
+    r.run(40);
+    r.png("kai_home.png");
+    // drawer via nav pill
+    r.tap(540.0, 2400.0 - 80.0);
+    r.run(30);
+    r.png("kai_drawer.png");
+    r.key(Key::Right);
+    r.key(Key::Right);
+    r.png("kai_drawer_focus.png");
+    r.key(Key::Back);
+    r.run(30);
+    // settings, tab nav with D-pad
+    r.sys.launch("settings", "", None);
+    r.run(50);
+    r.png("kai_settings.png");
+    r.key(Key::Right);
+    r.key(Key::Right);
+    r.key(Key::Right);
+    r.run(10);
+    r.key(Key::Down);
+    r.key(Key::Down);
+    r.png("kai_settings_gestures.png");
+    // N9 edge swipe mid-drag
+    r.touch(0, 4.0, 1200.0, Phase::Down);
+    r.run(1);
+    for i in 1..=12 {
+        r.touch(0, 4.0 + i as f32 * 14.0, 1200.0, Phase::Move);
+        r.run(1);
+    }
+    r.png("kai_n9_back.png");
+    r.touch(0, 4.0 + 12.0 * 14.0, 1200.0, Phase::Up);
+    r.run(40);
+    r.sys.launch("browser", "", None);
+    r.run(40);
+    r.sys.launch("gallery", "", None);
+    r.run(40);
+    // recents from the right edge
+    r.swipe(1078.0, 1200.0, 500.0, 1200.0, 12);
+    r.run(30);
+    r.png("kai_recents.png");
 }

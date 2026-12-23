@@ -90,6 +90,7 @@ pub enum Req {
     Vibrate(u32),
     Screenshot,
     Lock,
+    Recents,
 }
 
 pub struct HttpReq {
@@ -294,6 +295,7 @@ struct Shared {
     lw: f32,
     lh: f32,
     cmds: Vec<(u32, u8, String, String)>,
+    events: Vec<String>,
 }
 type ShRef = Rc<RefCell<Shared>>;
 
@@ -394,6 +396,8 @@ pub struct App {
     pub started: bool,
     pub t: f32,
     last_tick_ms: u64,
+    /// Set by the app chrome (back circle / Back softkey) and polled by the shell.
+    pub back_req: bool,
 }
 
 impl App {
@@ -430,11 +434,17 @@ impl App {
             started: false,
             t: 0.0,
             last_tick_ms: 0,
+            back_req: false,
         };
         app.install_api();
         app.interp.limit = 20_000_000;
         app.interp.now_ms = app.sys.borrow().now_ms;
         app.interp.begin_event();
+        let nm = app.man.name.clone();
+        app.interp.define_global("__appname", Value::string(nm));
+        if let Err(e) = app.interp.run(include_str!("prelude.ks")) {
+            return Err(format!("chrome prelude: {}", e));
+        }
         if let Err(e) = app.interp.run(&src) {
             return Err(format!("{}: {}", app.man.id, e));
         }
@@ -541,6 +551,14 @@ impl App {
         self.th = th;
         self.dirty = true;
     }
+    fn drain_events(&mut self) {
+        let ev: Vec<String> = core::mem::take(&mut self.sh.borrow_mut().events);
+        for e in ev {
+            if e == "back" {
+                self.back_req = true;
+            }
+        }
+    }
     pub fn back(&mut self) -> bool {
         self.hook("onBack", &[]).truthy()
     }
@@ -594,6 +612,7 @@ impl App {
             self.sh.borrow_mut().dirty = false;
             self.dirty = true;
         }
+        self.drain_events();
         self.ui.update(dt);
         let animating = self.ui.animating();
         if !visible {
@@ -620,7 +639,7 @@ impl App {
         }
         self.interp.now_ms = self.sys.borrow().now_ms;
         self.interp.begin_event();
-        let view = match self.interp.call_global("render", &[]) {
+        let view = match self.interp.call_global("__frame", &[]) {
             Some(Ok(v)) => v,
             Some(Err(e)) => {
                 self.fail(e);
@@ -668,6 +687,21 @@ impl App {
         if let Some(root) = &self.root {
             let mut ctx = PaintCtx { g: &mut self.surf, th: &th, imgs: &mut self.imgs, st: &mut self.ui, web_paint: Some(&mut cb), t };
             paint(root, &mut ctx, 0.0, 0.0, 1.0);
+        }
+        if self.ui.dpad {
+            if let Some(id) = self.ui.dfocus {
+                let list = self.visible_focusables();
+                if let Some(f) = list.iter().find(|f| f.id == id) {
+                    let vis = match &f.scroll {
+                        Some((_, vp, _)) => f.r.y + f.r.h > vp.y && f.r.y < vp.y + vp.h,
+                        None => true,
+                    };
+                    if vis {
+                        let rad = if f.radius > 0.0 { f.radius + 2.0 } else { 8.0 };
+                        self.surf.rrect_stroke(f.r.x + 1.0, f.r.y + 1.0, f.r.w - 2.0, f.r.h - 2.0, rad, 3.0, self.th.accent2);
+                    }
+                }
+            }
         }
     }
 
@@ -1176,6 +1210,7 @@ impl App {
         }
         match *g {
             Gesture::Down { x, y } => {
+                self.ui.dpad = false;
                 let hitn = self.node_info(x, y, &Self::interactive);
                 if let Some(root) = &self.root {
                     if let Some(sc) = hit(root, &self.ui, x, y, &|n: &Node| n.kind == Kind::Scroll).map(|n| n.id) {
@@ -1427,7 +1462,124 @@ impl App {
             Key::Home => "Home".into(),
         };
         let o = Value::obj_from(vec![("key", Value::string(name))]);
-        self.hook("onKey", &[o]);
+        let handled = self.hook("onKey", &[o]).truthy();
+        if !handled {
+            self.dpad_key(k);
+        }
+        self.drain_events();
+    }
+
+    fn visible_focusables(&self) -> Vec<Foc> {
+        let mut v = Vec::new();
+        if let Some(root) = &self.root {
+            focusables(root, &self.ui, 0.0, 0.0, None, &mut v, &Self::interactive);
+        }
+        v
+    }
+
+    /// KaiOS style navigation: arrows move a focus ring between controls, Enter activates it,
+    /// Left/Right switch tabs when the app shows a tab strip, Enter with nothing focused presses the
+    /// centre softkey.
+    fn dpad_key(&mut self, k: Key) -> bool {
+        let dir = match k {
+            Key::Left => 0u8,
+            Key::Right => 1,
+            Key::Up => 2,
+            Key::Down => 3,
+            Key::Enter => 9,
+            Key::Tab => 8,
+            _ => return false,
+        };
+        self.repaint = true;
+        let list = self.visible_focusables();
+        let cur = self.ui.dfocus.and_then(|id| list.iter().position(|f| f.id == id));
+        if dir == 8 {
+            self.hook("__tab", &[num(1.0)]);
+            self.ui.dfocus = None;
+            return true;
+        }
+        if dir == 9 {
+            if let (Some(ci), true) = (cur, self.ui.dpad) {
+                let f = &list[ci];
+                let (id, kind, r) = (f.id, f.kind, f.r);
+                if kind != Kind::Slider {
+                    self.tap_node(id, kind, r, r.x + r.w / 2.0, r.y + r.h / 2.0);
+                }
+            } else {
+                self.hook("__soft", &[Value::str("center")]);
+            }
+            return true;
+        }
+        // sliders consume Left/Right
+        if let (Some(ci), 0 | 1) = (cur, dir) {
+            let f = &list[ci];
+            if f.kind == Kind::Slider && self.ui.dpad {
+                let id = f.id;
+                if let Some((min, max, cb, v)) = self.with_node(id, |n| (n.min, n.max, n.on_change.clone(), n.value)) {
+                    let step = (max - min) / 20.0;
+                    let nv = clampf(v + if dir == 0 { -step } else { step }, min, max);
+                    if cb.is_callable() {
+                        self.call_cb(&cb, &[num(nv as f64)]);
+                    }
+                }
+                return true;
+            }
+        }
+        if dir <= 1 {
+            let handled = self.hook("__tab", &[num(if dir == 0 { -1.0 } else { 1.0 })]).truthy();
+            if handled {
+                self.ui.dfocus = None;
+                return true;
+            }
+        }
+        if list.is_empty() {
+            return false;
+        }
+        let next = match cur {
+            None => {
+                // first press: focus the first control that is on screen
+                let vis = list.iter().position(|f| match &f.scroll {
+                    Some((_, vp, _)) => f.r.y >= vp.y - 1.0 && f.r.y + f.r.h <= vp.y + vp.h + 1.0,
+                    None => true,
+                });
+                vis.unwrap_or(0)
+            }
+            Some(ci) => {
+                let rs: Vec<Rect> = list.iter().map(|f| f.r).collect();
+                match nav_target(&rs, ci, dir) {
+                    Some(n) => n,
+                    None => {
+                        if self.sys.borrow().get("focus_wrap", "1") == "1" && dir >= 2 {
+                            if dir == 3 { 0 } else { list.len() - 1 }
+                        } else {
+                            ci
+                        }
+                    }
+                }
+            }
+        };
+        self.ui.dfocus = Some(list[next].id);
+        self.ui.dpad = true;
+        if let Some((sid, vp, horiz)) = list[next].scroll {
+            let f = &list[next];
+            let m = 24.0;
+            let delta = if horiz {
+                if f.r.x < vp.x + m { f.r.x - vp.x - m } else if f.r.x + f.r.w > vp.x + vp.w - m { f.r.x + f.r.w - (vp.x + vp.w - m) } else { 0.0 }
+            } else if f.r.y < vp.y + m {
+                f.r.y - vp.y - m
+            } else if f.r.y + f.r.h > vp.y + vp.h - m {
+                f.r.y + f.r.h - (vp.y + vp.h - m)
+            } else {
+                0.0
+            };
+            if delta != 0.0 {
+                if let Some(s) = self.ui.scroll.get_mut(&sid) {
+                    s.pos = clampf(s.pos + delta, 0.0, s.max);
+                    s.vel = 0.0;
+                }
+            }
+        }
+        true
     }
 }
 
@@ -1483,8 +1635,16 @@ impl App {
                 ("danger", Value::string(hex(th.danger))),
                 ("bg0", Value::string(hex(th.bg0))),
                 ("bg1", Value::string(hex(th.bg1))),
+                ("title0", Value::string(hex(th.title0))),
+                ("title1", Value::string(hex(th.title1))),
+                ("bar", Value::string(hex(th.bar))),
             ]);
             kite.borrow_mut().insert("theme".into(), t);
+            let s = sh.clone();
+            def!(kite, "emit", move |_, _, a| {
+                s.borrow_mut().events.push(s_arg(a, 0));
+                Ok(Value::Undef)
+            });
             let s = sh.clone();
             def!(kite, "invalidate", move |_, _, _| {
                 s.borrow_mut().dirty = true;
@@ -1875,6 +2035,11 @@ impl App {
         {
             let so = Value::new_obj();
             let sy = sys.clone();
+            let sy2 = sy.clone();
+            def!(so, "recents", move |_, _, _| {
+                sy2.borrow_mut().reqs.push(Req::Recents);
+                Ok(Value::Undef)
+            });
             def!(so, "battery", move |_, _, _| {
                 let b = sy.borrow().battery;
                 Ok(Value::obj_from(vec![("level", num(b.0 as f64)), ("charging", Value::Bool(b.1))]))

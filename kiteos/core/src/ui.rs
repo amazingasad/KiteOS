@@ -655,6 +655,9 @@ pub struct UiState {
     pub pan_target: Option<u32>,
     pub toggle_anim: BTreeMap<u32, f32>,
     pub caret_t: f32,
+    /// D-pad focus (node id) and whether the focus ring is shown.
+    pub dfocus: Option<u32>,
+    pub dpad: bool,
 }
 
 impl UiState {
@@ -1033,4 +1036,69 @@ pub fn find<'a>(n: &'a Node, id: u32) -> Option<&'a Node> {
         }
     }
     None
+}
+
+// ------------------------------------------------------------------ D-pad focus
+pub struct Foc {
+    pub id: u32,
+    pub r: Rect,
+    pub kind: Kind,
+    pub radius: f32,
+    /// Enclosing scroller: id, viewport (screen coords), horizontal?
+    pub scroll: Option<(u32, Rect, bool)>,
+}
+
+/// Collect focusable nodes in screen coordinates (scroll offsets applied). A node that contains a
+/// focusable descendant is skipped so only the innermost control takes focus.
+pub fn focusables(n: &Node, st: &UiState, ox: f32, oy: f32, sc: Option<(u32, Rect, bool)>, out: &mut Vec<Foc>, pred: &dyn Fn(&Node) -> bool) {
+    let r = Rect { x: n.r.x + ox, y: n.r.y + oy, w: n.r.w, h: n.r.h };
+    let (mut cx, mut cy) = (ox, oy);
+    let mut sc2 = sc;
+    if n.kind == Kind::Scroll {
+        let p = st.scroll.get(&n.id).map(|s| s.pos).unwrap_or(0.0);
+        sc2 = Some((n.id, r, n.dir_h));
+        if n.dir_h {
+            cx -= p;
+        } else {
+            cy -= p;
+        }
+    }
+    let mine = pred(n) && !n.disabled && n.kind != Kind::Web && n.r.w > 1.0 && n.r.h > 1.0;
+    let idx = out.len();
+    if mine {
+        out.push(Foc { id: n.id, r, kind: n.kind, radius: n.radius, scroll: sc });
+    }
+    for c in &n.ch {
+        focusables(c, st, cx, cy, sc2, out, pred);
+    }
+    if mine && out.len() > idx + 1 {
+        out.remove(idx);
+    }
+}
+
+/// Directional focus search over rectangles. dir: 0 left, 1 right, 2 up, 3 down.
+pub fn nav_target(rs: &[Rect], cur: usize, dir: u8) -> Option<usize> {
+    let c = rs.get(cur)?;
+    let (cx, cy) = (c.x + c.w / 2.0, c.y + c.h / 2.0);
+    let mut best: Option<(f32, usize)> = None;
+    for (i, r) in rs.iter().enumerate() {
+        if i == cur {
+            continue;
+        }
+        let (dx, dy) = (r.x + r.w / 2.0 - cx, r.y + r.h / 2.0 - cy);
+        let (main, cross) = match dir {
+            0 => (-dx, absf(dy)),
+            1 => (dx, absf(dy)),
+            2 => (-dy, absf(dx)),
+            _ => (dy, absf(dx)),
+        };
+        if main <= 1.0 {
+            continue;
+        }
+        let score = main + cross * 2.5;
+        if best.map(|b| score < b.0).unwrap_or(true) {
+            best = Some((score, i));
+        }
+    }
+    best.map(|b| b.1)
 }

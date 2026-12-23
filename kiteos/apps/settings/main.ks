@@ -1,5 +1,8 @@
-// Settings: one scrolling page per section, simple stack navigation.
-var stack = ['main'];
+// Settings: KaiOS style tabbed settings (Network, Display, Sound, Gestures, Security, System, Storage).
+// Tabs are switched by touch or Left/Right on a D-pad; sub pages (Apps, Store, About...) stack on top.
+var TABS = ['Network', 'Display', 'Sound', 'Gestures', 'Security', 'System', 'Storage'];
+var tab = 0;
+var stack = [];
 var pinDraft = '';
 var pinStage = 0;
 var pinFirst = '';
@@ -9,67 +12,58 @@ var logView = false;
 function S(k, d) { return kite.system.get(k, d); }
 function N(k, d) { return parseFloat(kite.system.get(k, String(d))); }
 
-function top() { return stack[stack.length - 1]; }
+function top() { return stack.length ? stack[stack.length - 1] : 'tab'; }
 function go(p) { stack.push(p); kite.invalidate(); }
-function pop() { if (stack.length > 1) { stack.pop(); kite.invalidate(); return true; } return false; }
+function pop() { if (stack.length) { stack.pop(); kite.invalidate(); return true; } return false; }
 function onBack() { return pop(); }
-
-function header(title) {
-  return { type: 'row', gap: 8, align: 'center', padding: [10, 12, 6, 12], children: [
-    stack.length > 1 ? { type: 'button', variant: 'ghost', text: '<', onTap: function () { pop(); } } : { type: 'icon', name: 'gear', size: 22, color: 'accent' },
-    { type: 'text', text: title, size: 22, bold: true, flex: 1 }
-  ] };
+function onTab(i) { tab = i; stack = []; kite.invalidate(); }
+function setTabByName(n) {
+  for (var i = 0; i < TABS.length; i++) if (TABS[i].toLowerCase() == String(n).toLowerCase()) tab = i;
+  stack = [];
 }
+function onStart(a) { if (a && a.tab) setTabByName(a.tab); }
+function onNewArgs(a) { if (a && a.tab) { setTabByName(a.tab); kite.invalidate(); } }
+
+function divider() { return { type: 'card', shadow: false, h: 1, bg: 'raised', padding: 0, children: [] }; }
 
 function item(icon, title, sub, onTap, right) {
   var kids = [
-    { type: 'stack', w: 34, h: 34, children: [
-      { type: 'card', shadow: false, radius: 11, padding: 0, w: 34, h: 34, bg: 'raised', children: [] },
-      { type: 'icon', name: icon, size: 18, color: 'accent' }
-    ] },
     { type: 'column', flex: 1, gap: 2, children: [
-      { type: 'text', text: title, size: 14 },
-      sub ? { type: 'text', text: sub, size: 11, color: 'subtext' } : { type: 'spacer', h: 0 }
+      { type: 'text', text: title, size: 13.5, bold: true },
+      sub ? { type: 'text', text: sub, size: 10.5, color: 'subtext' } : { type: 'spacer', h: 0 }
     ] }
   ];
-  if (right) kids.push(right);
-  return { type: 'row', gap: 12, align: 'center', padding: [8, 4, 8, 4], onTap: onTap, children: kids };
+  kids.push(right ? right : (onTap ? { type: 'icon', name: 'chev_right', size: 16, color: 'subtext' } : { type: 'spacer', w: 0 }));
+  return { type: 'column', children: [
+    { type: 'row', gap: 12, align: 'center', padding: [11, 16, 11, 16], bg: 'surface', onTap: onTap, children: kids },
+    divider()
+  ] };
 }
 
 function sw(key, def) {
   var on = S(key, def) == '1';
   return { type: 'toggle', value: on, onChange: function (v) { kite.system.set(key, v ? '1' : '0'); kite.invalidate(); } };
 }
-
+function toggleRow(title, sub, key, def) {
+  return item('', title, sub, function () { kite.system.set(key, S(key, def) == '1' ? '0' : '1'); kite.invalidate(); }, sw(key, def));
+}
 function slider(key, def) {
   return { type: 'slider', min: 0, max: 100, value: N(key, def), h: 28, onChange: function (v) { kite.system.set(key, String(Math.round(v))); kite.invalidate(); } };
 }
-
-function section(label, kids) {
-  return { type: 'column', gap: 4, children: [
-    { type: 'text', text: label, size: 11, color: 'subtext' },
-    { type: 'card', padding: 8, children: kids }
+function sliderRow(title, valueText, key, def, min, max) {
+  return { type: 'column', children: [
+    { type: 'column', bg: 'surface', gap: 4, padding: [10, 16, 8, 16], children: [
+      { type: 'row', align: 'center', children: [{ type: 'text', text: title, size: 13.5, bold: true, flex: 1 }, { type: 'text', text: valueText, size: 12.5, bold: true, color: 'accent' }] },
+      { type: 'slider', min: min, max: max, value: N(key, def), h: 28, onChange: function (v) { kite.system.set(key, String(Math.round(v * 10) / 10)); kite.invalidate(); } }
+    ] },
+    divider()
   ] };
 }
 
-function mainPage() {
-  var net = kite.system.net();
-  return [
-    section('Device', [
-      item('moon', 'Display', (S('theme', 'dark') == 'dark' ? 'Dark theme' : 'Light theme') + ', size ' + Math.round(N('ui_scale', 100)) + '%', function () { go('display'); }),
-      item('volume', 'Sound', 'Volume ' + Math.round(N('volume', 70)) + '%' + (S('mute', '0') == '1' ? ' (muted)' : ''), function () { go('sound'); }),
-      item('wifi', 'Network', net.online ? ('Online' + (net.ip ? ' ' + net.ip : ' via host')) : 'Offline', function () { go('network'); }),
-      item('globe', 'Browser data', 'History, cookies and site storage', function () { go('browserdata'); }),
-      item('lock', 'Security', S('pin', '') ? 'PIN enabled' : 'No PIN', function () { go('security'); })
-    ]),
-    section('System', [
-      item('save', 'Storage', storageSummary(), function () { go('storage'); }),
-      item('grid', 'Apps', kite.system.apps().length + ' installed', function () { go('apps'); }),
-      item('bag', 'Store', S('store_catalog', '') ? 'Custom catalog' : 'Sample feed', function () { go('store'); }),
-      item('bell', 'Date and time', 'UTC' + (N('tz', 360) >= 0 ? '+' : '') + (N('tz', 360) / 60), function () { go('time'); }),
-      item('info', 'About KiteOS', 'Version ' + kite.system.info().version, function () { go('about'); })
-    ])
-  ];
+function section(label, kids) {
+  var out = [{ type: 'row', bg: 'raised', padding: [7, 16, 7, 16], children: [{ type: 'text', text: label, size: 10.5, bold: true, color: 'subtext' }] }];
+  for (var i = 0; i < kids.length; i++) out.push(kids[i]);
+  return { type: 'column', children: out };
 }
 
 function displayPage() {
@@ -80,20 +74,18 @@ function displayPage() {
       chips.push({ type: 'button', variant: wp == i ? 'primary' : 'normal', text: 'Wallpaper ' + (i + 1), onTap: function () { kite.system.set('wallpaper', String(i)); kite.invalidate(); } });
     })(i);
   }
+  var inf = kite.system.info();
   return [
-    section('Theme', [
-      { type: 'row', align: 'center', padding: 6, children: [{ type: 'text', text: 'Dark theme', flex: 1 }, sw2('theme', 'dark', 'light')] }
+    section('Appearance', [
+      item('', 'Dark theme', S('theme', 'dark') == 'dark' ? 'On' : 'Off', function () { kite.system.set('theme', S('theme', 'dark') == 'dark' ? 'light' : 'dark'); kite.invalidate(); }, sw2('theme', 'dark', 'light')),
+      sliderRow('Display size', Math.round(N('ui_scale', 100)) + '%', 'ui_scale', 100, 60, 200),
+      sliderRow('Brightness', Math.round(N('brightness', 80)) + '%', 'brightness', 80, 0, 100)
     ]),
-    section('Display size', [
-      { type: 'row', align: 'center', gap: 10, padding: 8, children: [
-        { type: 'button', text: '-', onTap: function () { kite.system.set('ui_scale', String(Math.max(60, Math.round(N('ui_scale', 100)) - 10))); kite.invalidate(); } },
-        { type: 'column', flex: 1, align: 'center', children: [{ type: 'text', text: Math.round(N('ui_scale', 100)) + '%', size: 20, bold: true }, { type: 'text', text: 'Density ' + kite.dp.toFixed(2) + 'x   ' + kite.system.info().width + ' x ' + kite.system.info().height + ' px', size: 10, color: 'subtext' }] },
-        { type: 'button', text: '+', onTap: function () { kite.system.set('ui_scale', String(Math.min(200, Math.round(N('ui_scale', 100)) + 10))); kite.invalidate(); } }
-      ] },
-      { type: 'row', padding: 4, children: [{ type: 'button', variant: 'ghost', text: 'Reset to 100%', onTap: function () { kite.system.set('ui_scale', '100'); kite.invalidate(); } }] }
-    ]),
-    section('Brightness', [{ type: 'row', align: 'center', gap: 8, padding: 6, children: [{ type: 'icon', name: 'sun', size: 18 }, { type: 'column', flex: 1, children: [slider('brightness', 80)] }] }]),
-    section('Wallpaper', [{ type: 'row', gap: 6, padding: 4, children: chips }])
+    section('Wallpaper', [{ type: 'row', gap: 8, padding: [10, 16, 10, 16], bg: 'surface', children: chips }]),
+    section('Screen', [
+      item('', 'Density', kite.dp.toFixed(2) + 'x', null),
+      item('', 'Resolution', inf.width + ' x ' + inf.height + ' px', null)
+    ])
   ];
 }
 function sw2(key, onv, offv) {
@@ -102,19 +94,21 @@ function sw2(key, onv, offv) {
 
 function soundPage() {
   return [
-    section('Volume', [{ type: 'row', align: 'center', gap: 8, padding: 6, children: [{ type: 'icon', name: 'volume', size: 18 }, { type: 'column', flex: 1, children: [slider('volume', 70)] }] }]),
-    section('Mode', [{ type: 'row', align: 'center', padding: 6, children: [{ type: 'text', text: 'Mute', flex: 1 }, sw('mute', '0')] }]),
-    { type: 'button', text: 'Play test tone', onTap: function () { kite.audio.tone(660, 300, 0.5); } }
+    section('Ringtones & Notifications', [
+      sliderRow('Volume', Math.round(N('volume', 70) / 100 * 15) + '/15', 'volume', 70, 0, 100),
+      toggleRow('Mute', 'Silence all sounds', 'mute', '0')
+    ]),
+    section('Test', [{ type: 'row', padding: [10, 16, 10, 16], bg: 'surface', children: [{ type: 'button', variant: 'primary', text: 'Play test tone', onTap: function () { kite.audio.tone(660, 300, 0.5); } }] }])
   ];
 }
 
 function networkPage() {
   var net = kite.system.net();
   return [
-    section('Wi-Fi', [{ type: 'row', align: 'center', padding: 6, children: [{ type: 'text', text: 'Wi-Fi', flex: 1 }, sw('wifi', '1')] }]),
+    section('Wi-Fi', [toggleRow('Wi-Fi', net.online ? 'Connected' : 'Not connected', 'wifi', '1')]),
     section('Status', [
-      { type: 'text', text: net.online ? 'Connected' : 'Not connected', padding: 6 },
-      { type: 'text', text: net.ip ? 'IP address ' + net.ip : 'Using host network bridge when available', size: 11, color: 'subtext', padding: 6 }
+      item('', 'Connection', net.online ? 'Online' : 'Offline', null),
+      item('', 'IP address', net.ip ? net.ip : 'Using the host network bridge when available', null)
     ])
   ];
 }
@@ -256,12 +250,61 @@ function aboutPage() {
   return out;
 }
 
+function systemPage() {
+  return [
+    section('Device', [
+      item('', 'Apps', kite.system.apps().length + ' installed', function () { go('apps'); }),
+      item('', 'Store catalog', S('store_catalog', '') ? 'Custom catalog' : 'Sample feed', function () { go('store'); }),
+      item('', 'Browser data', 'History, cookies and site storage', function () { go('browserdata'); }),
+      item('', 'Date and time', 'UTC' + (N('tz', 360) >= 0 ? '+' : '') + (N('tz', 360) / 60), function () { go('time'); }),
+      item('', 'About KiteOS', 'Version ' + kite.system.info().version, function () { go('about'); })
+    ])
+  ];
+}
+
+function gesturesPage() {
+  var n = kite.system.info().running;
+  return [
+    section('Nokia N9 Back Navigation', [
+      toggleRow('Edge-swipe back', 'Pull inward from the left or right edge, with spring resistance', 'n9_back', '1'),
+      sliderRow('Edge trigger width', (Math.round(N('edge_w', 6.5) * 10) / 10) + '%', 'edge_w', 6.5, 3, 15),
+      sliderRow('Spring stiffness', String(Math.round(N('edge_spring', 340))), 'edge_spring', 340, 120, 600)
+    ]),
+    section('BlackBerry Classic Multitasking', [
+      toggleRow('Bottom-edge recents pull', 'Swipe up from the bottom bar to tile the active apps', 'bb_pull', '1'),
+      toggleRow('D-pad focus wrap-around', 'Cycle focus cleanly through menus and grids', 'focus_wrap', '1'),
+      item('', 'Preview recent apps switcher', n + ' active card' + (n == 1 ? '' : 's') + ' in stack', function () { kite.system.recents(); })
+    ])
+  ];
+}
+
+function netExtra() {
+  var net = kite.system.net();
+  return section('Dual-SIM', [
+    item('', 'SIM 1', S('sim1', '1') == '1' ? 'Enabled' : 'Disabled', null, sw('sim1', '1')),
+    item('', 'SIM 2', S('sim2', '1') == '1' ? 'Enabled' : 'Disabled', null, sw('sim2', '1')),
+    item('', 'Host bridge', net.online ? 'Using the Android network when hosted by KiteRunner' : 'Offline', null)
+  ]);
+}
+
+function tabPage() {
+  if (tab == 0) return [networkPage()[0], networkPage()[1], netExtra()];
+  if (tab == 1) return displayPage();
+  if (tab == 2) return soundPage();
+  if (tab == 3) return gesturesPage();
+  if (tab == 4) return securityPage();
+  if (tab == 5) return systemPage();
+  return storagePage();
+}
+
 function render() {
   var p = top();
-  var titles = { main: 'Settings', display: 'Display', sound: 'Sound', network: 'Network', security: 'Security', browserdata: 'Browser data', storage: 'Storage', store: 'Store', apps: 'Apps', time: 'Date and time', about: 'About' };
-  var pages = { main: mainPage, display: displayPage, sound: soundPage, network: networkPage, security: securityPage, browserdata: browserDataPage, storage: storagePage, store: storePage, apps: appsPage, time: timePage, about: aboutPage };
-  return { type: 'column', children: [
-    header(titles[p]),
-    { type: 'scroll', id: 'scroll-' + p, flex: 1, padding: [4, 12, 16, 12], gap: 12, children: pages[p]() }
-  ] };
+  var titles = { display: 'Display', sound: 'Sound', network: 'Network', security: 'Security', browserdata: 'Browser data', storage: 'Storage', store: 'Store catalog', apps: 'Apps', time: 'Date and time', about: 'About KiteOS' };
+  var pages = { apps: appsPage, store: storePage, browserdata: browserDataPage, time: timePage, about: aboutPage };
+  if (p == 'tab') {
+    kite.chrome({ title: 'Settings', tabs: TABS, tab: tab, soft: ['Back', 'SELECT', 'Next Tab'] });
+    return { type: 'scroll', id: 'scroll-' + tab, flex: 1, bg: 'bg', gap: 0, children: tabPage() };
+  }
+  kite.chrome({ title: titles[p] || 'Settings', soft: ['Back', 'SELECT', ''] });
+  return { type: 'scroll', id: 'scroll-' + p, flex: 1, bg: 'bg', gap: 0, children: pages[p]() };
 }

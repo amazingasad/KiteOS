@@ -24,6 +24,12 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
+#[path = "shell_home.rs"]
+mod home;
+use home::*;
+#[path = "shell_recents.rs"]
+mod recents;
+
 const FRAME_DT: f32 = 1.0 / 60.0;
 
 struct Running {
@@ -108,6 +114,19 @@ pub struct System {
     pan_last: (f32, f32),
     pan_total: (f32, f32),
     press_icon: Option<usize>,
+    wall: RefCell<(Surface, (i32, i32, i32))>,
+    drawer: Spring,
+    dfocus: usize,
+    dscroll: f32,
+    dpress: Option<usize>,
+    hfocus: Option<usize>,
+    hpress: Option<usize>,
+    dpad: bool,
+    hud: Option<(String, f32, f32)>,
+    last_vol: f32,
+    rfocus: usize,
+    eb: Spring,
+    eb_active: bool,
     pub screenshots: u32,
     edge_active: Option<Edge>,
     two_open: bool,
@@ -220,6 +239,19 @@ impl System {
             pan_last: (0.0, 0.0),
             pan_total: (0.0, 0.0),
             press_icon: None,
+            wall: RefCell::new((Surface::new(1, 1), (-1, 0, 0))),
+            drawer: Spring::new(0.0),
+            dfocus: 0,
+            dscroll: 0.0,
+            dpress: None,
+            hfocus: None,
+            hpress: None,
+            dpad: false,
+            hud: None,
+            last_vol: -1.0,
+            rfocus: 0,
+            eb: Spring::new(0.0),
+            eb_active: false,
             screenshots: 0,
             edge_active: None,
             two_open: false,
@@ -236,7 +268,7 @@ impl System {
     }
     /// Height of the status bar content band.
     fn sbc(&self) -> f32 {
-        26.0 * self.dp
+        0.0
     }
     /// Status bar height including the top safe-area inset (cutout / notch).
     fn sbh(&self) -> f32 {
@@ -283,11 +315,11 @@ impl System {
     }
     pub fn app_rect(&self) -> Rect {
         let kbh = self.kb_h() * self.kb.v.x;
-        rect(self.app_x(), self.sbh(), self.app_w(), self.h as f32 - self.sbh() - kbh - self.insets[2])
+        rect(self.app_x(), self.sbh(), self.app_w(), self.h as f32 - self.sbh() - kbh - self.navh())
     }
     fn logical(&self) -> (i32, i32) {
         let lw = (self.app_w() / self.dp) as i32;
-        let lh = ((self.h as f32 - self.sbh() - self.insets[2] - self.kb_h() * self.kb.v.target) / self.dp) as i32;
+        let lh = ((self.h as f32 - self.sbh() - self.navh() - self.kb_h() * self.kb.v.target) / self.dp) as i32;
         (lw.max(8), lh.max(8))
     }
 
@@ -312,6 +344,8 @@ impl System {
                 r.app.set_theme(th);
             }
         }
+        let ew = self.sys.borrow().get_num("edge_w", 6.5) as f32;
+        self.gr.side_frac = ew / 100.0;
         self.hal.set_brightness(bright as u8);
         let mut s = self.sys.borrow_mut();
         s.mixer.master = vol / 100.0 * 1.1;
@@ -327,10 +361,10 @@ impl System {
         let hh = (local / 3600) % 24;
         let mm = (local / 60) % 60;
         let (y, m, d) = civil(days as i64);
-        let wd = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][(days % 7) as usize];
+        let wd = ["Thursday", "Friday", "Saturday", "Sunday", "Monday", "Tuesday", "Wednesday"][(days % 7) as usize];
         let mon = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][(m - 1) as usize];
         let _ = y;
-        (hh, mm, format!("{}, {} {}", wd, d, mon))
+        (hh, mm, format!("{}, {} {}", wd, mon, d))
     }
 
     // ================================================================= apps
@@ -413,6 +447,7 @@ impl System {
 
     fn go_home(&mut self) {
         self.sw.set_target(0.0);
+        self.drawer.set_target(0.0);
         self.shade.set_target(0.0);
         self.qs.set_target(0.0);
         if self.fg.is_some() {
@@ -432,6 +467,10 @@ impl System {
         if self.shade.target > 0.5 {
             self.shade.set_target(0.0);
             self.qs.set_target(0.0);
+            return;
+        }
+        if self.drawer.target > 0.5 {
+            self.close_drawer();
             return;
         }
         if self.sw.target > 0.5 {
@@ -586,6 +625,7 @@ impl System {
                     self.hal.request_power(reboot);
                 }
                 Req::Vibrate(ms) => self.hal.vibrate(ms),
+                Req::Recents => self.open_recents(),
                 Req::Screenshot => self.screenshot(),
                 Req::Lock => self.lock(),
             }
@@ -729,6 +769,8 @@ impl System {
         step!(self.qs);
         step!(self.back_hint);
         step!(self.page);
+        step!(self.drawer);
+        step!(self.eb);
         step!(self.lockt);
         step!(self.kb.v);
         // keyboard visibility follows the foreground app's focus
@@ -821,6 +863,31 @@ impl System {
         if self.fg.map(|i| self.appt.x > 0.9 && i < self.apps.len() && self.apps[i].app.ui.focus.is_some()).unwrap_or(false) {
             self.dirty = true; // caret blink
         }
+        // chrome back button / Back softkey asked the shell to step back
+        let mut want_back = false;
+        for (i, r) in self.apps.iter_mut().enumerate() {
+            if r.app.back_req {
+                r.app.back_req = false;
+                want_back |= fgi == Some(i);
+            }
+        }
+        if want_back {
+            self.do_back();
+        }
+        // volume HUD follows the system volume setting
+        let vol = self.sys.borrow().get_num("volume", 70.0) as f32;
+        if self.last_vol < 0.0 {
+            self.last_vol = vol;
+        } else if absf(vol - self.last_vol) > 0.01 {
+            self.last_vol = vol;
+            self.hud = Some(("Ringtones & Notifications".to_string(), vol, 1.6));
+        }
+        if let Some((l, v, life)) = self.hud.take() {
+            if life > dt {
+                self.hud = Some((l, v, life - dt));
+            }
+            self.dirty = true;
+        }
         // keep the app title for the status bar
         self.last_fg = self.fg.and_then(|i| self.apps.get(i)).map(|r| r.app.man.name.clone());
         // any app that painted marks the frame dirty
@@ -832,7 +899,7 @@ impl System {
     // ================================================================= input
     fn kb_rect(&self) -> Rect {
         let kh = self.kb_h();
-        rect(self.app_x(), self.h as f32 - self.insets[2] - kh * self.kb.v.x, self.app_w(), kh)
+        rect(self.app_x(), self.h as f32 - self.navh() - kh * self.kb.v.x, self.app_w(), kh)
     }
 
     fn touch(&mut self, t: TouchEvent) {
@@ -882,10 +949,20 @@ impl System {
                 if self.locked {
                     return;
                 }
+                if self.drawer.target > 0.5 {
+                    return self.drawer_key(other);
+                }
+                if self.sw.target > 0.5 {
+                    return self.recents_key(other);
+                }
                 if let Some(i) = self.fg {
                     if self.appt.x > 0.9 {
                         self.apps[i].app.on_key(other);
+                        return;
                     }
+                }
+                if self.sw.x < 0.05 && self.shade.x < 0.05 {
+                    self.home_key(other);
                 }
             }
         }
@@ -910,6 +987,7 @@ impl System {
             Gesture::EdgeMove { edge, dx, dy, x, y, .. } => self.edge_move(edge, dx, dy, x, y),
             Gesture::EdgeEnd { edge, dx, dy, vx, vy, cancelled } => self.edge_end(edge, dx, dy, vx, vy, cancelled),
             Gesture::CornerSwipe { corner } => self.corner_action(corner),
+            Gesture::Tap { x, y } if y >= self.h as f32 - self.navh() && self.shade.x < 0.05 && self.nav_tap(x, y) => {}
             Gesture::TwoSwipeBegin => {}
             Gesture::TwoSwipeMove { dy } => {
                 let p = clampf(dy / (self.h as f32 * 0.4), 0.0, 1.0);
@@ -938,11 +1016,20 @@ impl System {
     fn edge_begin(&mut self, edge: Edge) {
         self.edge_active = Some(edge);
         match edge {
-            Edge::Left => self.back_hint.snap(0.0),
+            Edge::Left => {
+                self.back_hint.snap(0.0);
+                let n9 = self.sys.borrow().get("n9_back", "1") == "1";
+                if n9 && self.fg.is_some() && self.appt.x > 0.9 && self.sw.x < 0.05 {
+                    let st = self.sys.borrow().get_num("edge_spring", 340.0) as f32;
+                    self.eb.stiffness = st;
+                    self.eb.damping = 2.0 * sqrtf(st) * 0.82;
+                    self.eb_active = true;
+                    self.eb.snap(0.0);
+                }
+            }
             Edge::Right => {
-                if self.sw.target < 0.5 {
-                    let idx = self.fg.map(|i| i + 1).unwrap_or(0) as f32;
-                    self.cur.snap(idx);
+                if self.sw.target < 0.5 && self.sys.borrow().get("bb_pull", "1") == "1" {
+                    self.rfocus = self.fg.unwrap_or(0);
                     self.sw_edge = true;
                 }
             }
@@ -958,7 +1045,17 @@ impl System {
     fn edge_move(&mut self, edge: Edge, dx: f32, dy: f32, _x: f32, y: f32) {
         let (w, h) = (self.w as f32, self.h as f32);
         match edge {
-            Edge::Left => self.back_hint.drag_to(clampf(dx / self.d(70.0), 0.0, 1.0), self.dt),
+            Edge::Left => {
+                self.back_hint.drag_to(clampf(dx / self.d(70.0), 0.0, 1.0), self.dt);
+                if self.eb_active {
+                    // rubber-band: the window follows the finger with increasing resistance
+                    let max = w * 0.55;
+                    let st = self.sys.borrow().get_num("edge_spring", 340.0) as f32;
+                    let soft = 0.45 + 340.0 / st.max(60.0) * 0.55;
+                    let d = max * (1.0 - exp((-maxf(dx, 0.0) / (max * soft)) as f64) as f32);
+                    self.eb.drag_to(d, self.dt);
+                }
+            }
             Edge::Right => {
                 if self.sw_edge {
                     self.sw.drag_to(clampf(-dx / (w * 0.35), 0.0, 1.0), self.dt);
@@ -990,7 +1087,13 @@ impl System {
         match edge {
             Edge::Left => {
                 self.back_hint.set_target(0.0);
-                if !cancelled && dx > self.d(60.0) {
+                let go = !cancelled && (dx > self.d(80.0) || vx > 700.0);
+                if self.eb_active {
+                    self.eb_active = false;
+                    self.eb.v = vx * 0.2;
+                    self.eb.set_target(0.0);
+                }
+                if go {
                     self.do_back();
                 }
             }
@@ -1015,7 +1118,12 @@ impl System {
                 } else if self.sw.target > 0.5 {
                     self.go_home_from_switcher();
                 } else if self.fg.is_some() {
-                    if !cancelled && (self.appt.x < 0.78 || vy < -500.0) {
+                    let bb = self.sys.borrow().get("bb_pull", "1") == "1";
+                    if !cancelled && bb && vy > -450.0 && self.appt.x < 0.9 && self.appt.x > 0.55 {
+                        // slow pull-and-hold from the bottom edge: BlackBerry style recents
+                        self.appt.set_target(1.0);
+                        self.open_recents();
+                    } else if !cancelled && (self.appt.x < 0.78 || vy < -500.0) {
                         self.appt.set_target(0.0);
                     } else {
                         self.appt.set_target(1.0);
@@ -1067,6 +1175,9 @@ impl System {
         if self.shade.x > 0.05 {
             return self.shade_gesture(g);
         }
+        if self.drawer.x > 0.02 {
+            return self.drawer_gesture(g);
+        }
         if self.sw.x > 0.05 {
             return self.switcher_gesture(g);
         }
@@ -1077,216 +1188,7 @@ impl System {
     }
 
     // ----------------------------------------------------------------- home
-    fn home_geometry(&self) -> (usize, usize, f32, f32, f32, f32) {
-        // cols, rows, cell_w, cell_h, top, icon
-        let lw = self.app_w() / self.dp;
-        let top = 122.0 + self.insets[0] / self.dp;
-        let lh = (self.h as f32 - self.insets[2]) / self.dp;
-        let cols = if lw >= 520.0 { 6 } else if lw >= 400.0 { 5 } else { 4 };
-        let rows = (((lh - top - 30.0) / 84.0) as usize).max(2);
-        (cols, rows, self.app_w() / cols as f32, 84.0 * self.dp, top * self.dp, 56.0 * self.dp)
-    }
-    fn home_pages(&self) -> usize {
-        let (cols, rows, ..) = self.home_geometry();
-        let n = self.sys.borrow().apps.iter().filter(|a| !a.hidden).count();
-        ((n + cols * rows - 1) / (cols * rows)).max(1)
-    }
-    fn icon_rects(&self) -> Vec<(usize, Rect)> {
-        let (cols, rows, cw, ch, top, isz) = self.home_geometry();
-        let s = self.sys.borrow();
-        let mut out = Vec::new();
-        let mut n = 0;
-        for (ai, a) in s.apps.iter().enumerate() {
-            if a.hidden {
-                continue;
-            }
-            let per = cols * rows;
-            let page = n / per;
-            let k = n % per;
-            let (c, r) = (k % cols, k / cols);
-            let x = page as f32 * self.w as f32 + self.app_x() + c as f32 * cw + (cw - isz) / 2.0;
-            let y = top + r as f32 * ch;
-            out.push((ai, rect(x, y, isz, isz)));
-            n += 1;
-        }
-        out
-    }
-
-    fn home_gesture(&mut self, g: Gesture) {
-        let off = self.page.x * self.w as f32;
-        match g {
-            Gesture::Down { x, y } => {
-                self.press_icon = self.icon_rects().into_iter().find(|(_, r)| r.contains(x + off, y)).map(|(i, _)| i);
-                self.page0 = self.page.x;
-            }
-            Gesture::Up => self.press_icon = None,
-            Gesture::Tap { x, y } => {
-                self.press_icon = None;
-                // clock block opens nothing; icons launch
-                let hit = self.icon_rects().into_iter().find(|(_, r)| rect(r.x - 6.0, r.y - 6.0, r.w + 12.0, r.h + 34.0 * self.dp).contains(x + off, y));
-                if let Some((ai, r)) = hit {
-                    let id = self.sys.borrow().apps[ai].id.clone();
-                    let scr = rect(r.x - off, r.y, r.w, r.h);
-                    self.launch(&id, "", Some(scr));
-                }
-            }
-            Gesture::LongPress { x, y } => {
-                self.press_icon = None;
-                let hit = self.icon_rects().into_iter().find(|(_, r)| r.contains(x + off, y));
-                if let Some((ai, _)) = hit {
-                    let id = self.sys.borrow().apps[ai].id.clone();
-                    if let Some(i) = self.app_index(&id) {
-                        self.close_app(i);
-                        self.toast(&format!("Stopped {}", self.sys.borrow().app_name(&id)));
-                    } else {
-                        self.toast("Tap to open");
-                    }
-                }
-            }
-            Gesture::PanBegin { .. } => {
-                self.press_icon = None;
-                self.page0 = self.page.x;
-                self.pan_last = (0.0, 0.0);
-            }
-            Gesture::Pan { dx, .. } => {
-                let pages = self.home_pages() as f32;
-                let mut p = self.page0 - dx / self.w as f32;
-                if p < 0.0 {
-                    p *= 0.35;
-                }
-                if p > pages - 1.0 {
-                    p = pages - 1.0 + (p - (pages - 1.0)) * 0.35;
-                }
-                self.page.drag_to(p, self.dt);
-            }
-            Gesture::PanEnd { vx, .. } => {
-                let pages = self.home_pages() as f32;
-                let proj = self.page.x - vx / self.w as f32 * 0.25;
-                let t = clampf(floorf(proj + 0.5), 0.0, pages - 1.0);
-                self.page.set_target(t);
-                self.page.v = -vx / self.w as f32;
-            }
-            _ => {}
-        }
-    }
-
     // ----------------------------------------------------------------- switcher
-    fn card_count(&self) -> usize {
-        self.apps.len() + 1
-    }
-    fn card_spacing(&self) -> f32 {
-        self.w as f32 * 0.60
-    }
-    fn card_at(&self, x: f32, y: f32) -> Option<usize> {
-        let mut best = None;
-        for i in 0..self.card_count() {
-            let r = self.card_rect(i);
-            if r.contains(x, y) {
-                best = Some(i);
-            }
-        }
-        best
-    }
-    fn card_rect(&self, i: usize) -> Rect {
-        let (w, h) = (self.w as f32, self.h as f32);
-        let sw = self.sw.x;
-        let s = lerp(1.0, 0.56, sw);
-        let base_h = h - self.sbh();
-        let cw = w * s;
-        let ch = base_h * s;
-        let cx = w / 2.0 + (i as f32 - self.cur.x) * self.card_spacing() * sw;
-        let off = if i == 0 { 0.0 } else { self.apps.get(i - 1).map(|r| r.off.x).unwrap_or(0.0) };
-        let cy = h / 2.0 + self.sbh() / 2.0 + off;
-        rect(cx - cw / 2.0, cy - ch / 2.0, cw, ch)
-    }
-
-    fn switcher_gesture(&mut self, g: Gesture) {
-        let n = self.card_count();
-        match g {
-            Gesture::Tap { x, y } => {
-                if let Some(i) = self.card_at(x, y) {
-                    self.cur.set_target(i as f32);
-                    if i == 0 {
-                        self.go_home_from_switcher();
-                    } else {
-                        let r = self.card_rect(i);
-                        self.apps[i - 1].icon = self.apps[i - 1].icon;
-                        let _ = r;
-                        self.fg = Some(i - 1);
-                        self.appt.snap(1.0);
-                        self.sw.set_target(0.0);
-                        self.apps[i - 1].app.lifecycle(true);
-                    }
-                } else {
-                    // tap on the dimmed background dismisses the switcher
-                    self.sw.set_target(0.0);
-                }
-            }
-            Gesture::PanBegin { x, y } => {
-                self.cur0 = self.cur.x;
-                self.sw_drag = SwDrag::None;
-                self.pan_last = (x, y);
-            }
-            Gesture::Pan { dx, dy, x, y, .. } => {
-                if self.sw_drag == SwDrag::None && (absf(dx) > self.d(8.0) || absf(dy) > self.d(8.0)) {
-                    if absf(dy) > absf(dx) * 1.2 {
-                        let start = (x - dx, y - dy);
-                        self.sw_drag = match self.card_at(start.0, start.1) {
-                            Some(i) if i > 0 => SwDrag::Close(i - 1),
-                            _ => SwDrag::Scrub,
-                        };
-                    } else {
-                        self.sw_drag = SwDrag::Scrub;
-                    }
-                }
-                match self.sw_drag {
-                    SwDrag::Scrub => {
-                        let mut p = self.cur0 - dx / self.card_spacing();
-                        let max = (n - 1) as f32;
-                        if p < 0.0 {
-                            p *= 0.4;
-                        }
-                        if p > max {
-                            p = max + (p - max) * 0.4;
-                        }
-                        self.cur.drag_to(p, self.dt);
-                    }
-                    SwDrag::Close(i) => {
-                        if i < self.apps.len() {
-                            let v = minf(dy, 0.0);
-                            self.apps[i].off.drag_to(v, self.dt);
-                        }
-                    }
-                    SwDrag::None => {}
-                }
-            }
-            Gesture::PanEnd { vx, vy, .. } => {
-                match self.sw_drag {
-                    SwDrag::Scrub => {
-                        let max = (n - 1) as f32;
-                        let proj = self.cur.x - vx / self.card_spacing() * 0.22;
-                        let t = clampf(floorf(proj + 0.5), 0.0, max);
-                        self.cur.set_target(t);
-                        self.cur.v = -vx / self.card_spacing();
-                    }
-                    SwDrag::Close(i) => {
-                        if i < self.apps.len() {
-                            if self.apps[i].off.x < -self.h as f32 * 0.12 || vy < -700.0 {
-                                self.apps[i].gone = true;
-                                self.apps[i].off.release(-(self.h as f32) * 0.9, minf(vy, -900.0));
-                            } else {
-                                self.apps[i].off.release(0.0, vy);
-                            }
-                        }
-                    }
-                    SwDrag::None => {}
-                }
-                self.sw_drag = SwDrag::None;
-            }
-            _ => {}
-        }
-    }
-
     // ----------------------------------------------------------------- shade
     fn shade_layout(&self) -> (f32, Rect, Vec<Rect>, Rect, Rect) {
         // panel_h, clear button, tiles, brightness slider, volume slider
@@ -1539,10 +1441,10 @@ impl System {
         if self.sw.x > 0.001 {
             let bg = th.background(w, h);
             scr.rrect(0.0, 0.0, w, h, 0.0, bg);
-            self.draw_cards(&mut scr);
+            self.draw_recents(&mut scr);
         } else {
             let t = self.appt.x;
-            if t < 0.999 || self.fg.is_none() {
+            if t < 0.999 || self.fg.is_none() || self.eb.x > 1.0 {
                 if t > 0.001 {
                     let mut hs = core::mem::replace(&mut self.home_surf, Surface::new(1, 1));
                     if hs.w != self.w {
@@ -1570,10 +1472,16 @@ impl System {
                     if t < 0.999 {
                         scr.shadow(r.x, r.y, r.w, r.h, radius, self.d(14.0), mul_alpha(th.shadow, alpha));
                     }
-                    scr.blit_scaled(&self.apps[i].app.surf, r.x, r.y, r.w, r.h, radius, alpha);
+                    let ex = if t > 0.999 { self.eb.x } else { 0.0 };
+                    if ex > 1.0 {
+                        scr.tint(rgba(0, 0, 0, ((1.0 - ex / w) * 90.0) as u8 as u32 as u8));
+                        scr.shadow(r.x + ex, r.y, r.w, r.h, 0.0, self.d(16.0), th.shadow);
+                    }
+                    scr.blit_scaled(&self.apps[i].app.surf, r.x + ex, r.y, r.w, r.h, radius, alpha);
                 }
             }
         }
+        self.draw_drawer(&mut scr);
         // keyboard
         if self.kb.v.x > 0.01 {
             self.draw_keyboard(&mut scr);
@@ -1608,7 +1516,10 @@ impl System {
             self.draw_lock(&mut scr);
         }
         // status bar
-        self.draw_status(&mut scr);
+        if self.lockt.x < 0.9 {
+            self.draw_nav(&mut scr);
+        }
+        self.draw_hud(&mut scr);
         // toast
         if let Some((s, life)) = self.toast.clone() {
             let a = clampf(life / 0.3, 0.0, 1.0);
@@ -1632,154 +1543,6 @@ impl System {
         g.rrect(w / 2.0 - r, h / 2.0 - r - self.d(10.0), r * 2.0, r * 2.0, r * 0.4, self.th.accent_paint(w / 2.0 - r, h / 2.0 - r, r * 2.0, r * 2.0));
         draw_icon(g, "kite", w / 2.0, h / 2.0 - self.d(10.0), r * 1.1, mul_alpha(self.th.on_accent, a));
         ctext(g, "KiteOS", w / 2.0, h / 2.0 + r - self.d(2.0), self.d(20.0), mul_alpha(self.th.text, a));
-    }
-
-    fn draw_wallpaper(&self, g: &mut Surface, parallax: f32) {
-        let (w, h) = (self.w as f32, self.h as f32);
-        let th = &self.th;
-        g.rrect(0.0, 0.0, w, h, 0.0, th.background(w, h));
-        let v = self.sys.borrow().get_num("wallpaper", 0.0) as i32;
-        let (c1, c2, c3) = match v % 3 {
-            0 => (th.accent, th.accent2, th.raised),
-            1 => (th.ok, th.accent2, th.raised),
-            _ => (rgb(0x8A, 0x6B, 0xFF), th.accent, th.raised),
-        };
-        // soft geometry: three big translucent rounded forms drifting with the page position
-        let px = -parallax * w * 0.12;
-        g.rrect(w * 0.55 + px, -h * 0.12, w * 0.7, w * 0.7, w * 0.22, with_alpha(c1, if th.dark { 46 } else { 60 }));
-        g.circle(w * 0.1 + px * 1.6, h * 0.82, w * 0.34, with_alpha(c2, if th.dark { 36 } else { 56 }));
-        g.rrect(-w * 0.2 + px * 0.6, h * 0.35, w * 0.8, w * 0.42, w * 0.2, with_alpha(c3, if th.dark { 120 } else { 140 }));
-    }
-
-    fn draw_home(&self, g: &mut Surface) {
-        let (w, _h) = (self.w as f32, self.h as f32);
-        let th = self.th;
-        self.draw_wallpaper(g, self.page.x);
-        // clock block
-        let (hh, mm, date) = self.sbtime();
-        let ct = format!("{:02}:{:02}", hh, mm);
-        let cy = self.sbh() + self.d(10.0);
-        ctext(g, &ct, w / 2.0, cy, self.d(46.0), th.text);
-        ctext(g, &date, w / 2.0, cy + self.d(54.0), self.d(13.0), th.subtext);
-        // icons
-        let off = self.page.x * w;
-        let s = self.sys.borrow();
-        for (ai, r) in self.icon_rects() {
-            let a = &s.apps[ai];
-            let x = r.x - off;
-            if x + r.w < 0.0 || x > w {
-                continue;
-            }
-            let pressed = self.press_icon == Some(ai);
-            let sc = if pressed { 0.92 } else { 1.0 };
-            let (iw, ix, iy) = (r.w * sc, x + r.w * (1.0 - sc) / 2.0, r.y + r.h * (1.0 - sc) / 2.0);
-            g.shadow(ix, iy + self.d(3.0), iw, iw, iw * 0.32, self.d(10.0), th.shadow);
-            let c1 = mix(a.color, 0xFFFF_FFFF, 0.25);
-            g.rrect(ix, iy, iw, iw, iw * 0.32, Paint::Linear { c0: c1, c1: a.color, x0: ix, y0: iy, x1: ix + iw, y1: iy + iw });
-            draw_icon(g, &a.icon, ix + iw / 2.0, iy + iw / 2.0, iw * 0.54, rgb(0xFF, 0xFF, 0xFF));
-            ctext(g, &trunc(&a.name, 10), x + r.w / 2.0, r.y + r.h + self.d(6.0), self.d(11.0), th.text);
-            if self.apps.iter().any(|ra| ra.app.man.id == a.id) {
-                g.circle(x + r.w / 2.0, r.y + r.h + self.d(24.0), self.d(2.5), th.accent);
-            }
-        }
-        drop(s);
-        // page dots
-        let pages = self.home_pages();
-        if pages > 1 {
-            let y = self.h as f32 - self.d(16.0);
-            for i in 0..pages {
-                let a = 1.0 - clampf(absf(i as f32 - self.page.x), 0.0, 1.0);
-                g.circle(w / 2.0 + (i as f32 - (pages as f32 - 1.0) / 2.0) * self.d(12.0), y, self.d(3.0) + a * self.d(1.5), mix(th.subtext, th.accent, a));
-            }
-        }
-    }
-
-    fn draw_status(&self, g: &mut Surface) {
-        let th = self.th;
-        let w = self.w as f32;
-        let sb = self.sbh();
-        let it = self.insets[0];
-        let sbc = self.sbc();
-        let (il, ir) = (self.insets[3], self.insets[1]);
-        let in_app = self.fg.is_some() && self.appt.x > 0.5 && self.sw.x < 0.1;
-        if in_app {
-            g.rrect(0.0, 0.0, w, sb, 0.0, mix(th.bg0, th.bg1, 0.5));
-        }
-        let (hh, mm, _) = self.sbtime();
-        let ty = it + (sbc - self.d(11.0)) / 2.0;
-        let cy = it + sbc / 2.0;
-        g.text(&format!("{:02}:{:02}", hh, mm), il + self.d(12.0), ty, self.d(11.0), th.text);
-        if in_app {
-            if let Some(n) = &self.last_fg {
-                ctext(g, &trunc(n, 22), w / 2.0, ty, self.d(11.0), th.subtext);
-            }
-        }
-        // right cluster
-        let s = self.sys.borrow();
-        let (lvl, chg) = s.battery;
-        let bx = w - ir - self.d(12.0) - self.d(24.0);
-        g.rrect_stroke(bx, cy - self.d(5.0), self.d(22.0), self.d(10.0), self.d(3.0), 1.2, th.text);
-        g.rrect(bx + self.d(2.0), cy - self.d(3.0), (self.d(18.0)) * lvl as f32 / 100.0, self.d(6.0), self.d(1.5), if chg { th.ok } else if lvl < 20 { th.danger } else { th.text });
-        let mut x = bx - self.d(16.0);
-        if s.get("wifi", "1") != "0" {
-            draw_icon(g, "wifi", x, cy, self.d(14.0), if s.net_up { th.text } else { th.subtext });
-            x -= self.d(18.0);
-        }
-        if s.get("dnd", "0") == "1" {
-            draw_icon(g, "bell", x, cy, self.d(13.0), th.subtext);
-            x -= self.d(18.0);
-        }
-        if !s.notifs.is_empty() {
-            g.circle(x, cy, self.d(3.5), th.accent);
-        }
-    }
-
-    fn draw_cards(&mut self, g: &mut Surface) {
-        let th = self.th;
-        let (w, h) = (self.w as f32, self.h as f32);
-        let sw = self.sw.x;
-        let n = self.card_count();
-        // refresh home preview
-        let mut hs = core::mem::replace(&mut self.home_surf, Surface::new(1, 1));
-        if hs.w != self.w {
-            hs = Surface::new(self.w, self.h);
-        }
-        self.draw_home(&mut hs);
-        // draw far → near
-        let mut order: Vec<usize> = (0..n).collect();
-        order.sort_by(|a, b| {
-            let da = absf(*a as f32 - self.cur.x);
-            let db = absf(*b as f32 - self.cur.x);
-            db.partial_cmp(&da).unwrap_or(core::cmp::Ordering::Equal)
-        });
-        for i in order {
-            let r = self.card_rect(i);
-            if r.x > w || r.x + r.w < 0.0 {
-                continue;
-            }
-            let radius = lerp(0.0, self.d(26.0), sw);
-            let center = 1.0 - clampf(absf(i as f32 - self.cur.x), 0.0, 1.0);
-            let dim = 1.0 - 0.35 * (1.0 - center) * sw;
-            let alpha = if i == 0 { 1.0 } else { 1.0 - clampf(-self.apps[i - 1].off.x / (h * 0.6), 0.0, 1.0) };
-            g.shadow(r.x, r.y, r.w, r.h, radius, self.d(18.0), mul_alpha(th.shadow, alpha * sw));
-            if i == 0 {
-                g.blit_scaled(&hs, r.x, r.y - self.sbh() * 0.0, r.w, r.h, radius, alpha * dim);
-            } else {
-                let a = &self.apps[i - 1].app;
-                g.blit_scaled(&a.surf, r.x, r.y, r.w, r.h, radius, alpha * dim);
-            }
-            if sw > 0.5 {
-                let name = if i == 0 { "Home".to_string() } else { self.apps[i - 1].app.man.name.clone() };
-                let a2 = clampf((sw - 0.5) * 2.0, 0.0, 1.0) * alpha;
-                ctext(g, &name, r.x + r.w / 2.0, r.y - self.d(20.0), self.d(13.0), mul_alpha(th.text, a2 * center.max(0.5)));
-            }
-        }
-        self.home_surf = hs;
-        self.hs_fresh = false;
-        if sw > 0.8 {
-            let a = (sw - 0.8) * 5.0;
-            ctext(g, "swipe a card up to close", w / 2.0, h - self.d(34.0), self.d(11.0), mul_alpha(th.subtext, a));
-        }
     }
 
     fn draw_shade(&self, g: &mut Surface) {
@@ -1863,11 +1626,11 @@ impl System {
         g.rrect(0.0, slide, w, h, 0.0, mul_alpha(0xFF000000, 0.0));
         let a = clampf(p * 1.2, 0.0, 1.0);
         if p > 0.99 {
-            self.draw_wallpaper(g, 0.0);
+            self.draw_wallpaper(g);
         } else {
             // fade the wallpaper with the slide so the revealed screen stays visible
             let mut s = Surface::new(self.w, self.h);
-            self.draw_wallpaper(&mut s, 0.0);
+            self.draw_wallpaper(&mut s);
             g.blit_scaled(&s, 0.0, slide, w, h, self.d(24.0) * (1.0 - p), a);
         }
         let (hh, mm, date) = self.sbtime();

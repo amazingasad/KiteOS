@@ -1,4 +1,5 @@
-//! "Soft Geometry" — the KiteOS design language.
+//! KiteOS design language, v3: KaiOS 4.0 aesthetics scaled up for big high-DPI screens.
+//! (Originally "Soft Geometry"; the rules below still hold, the palette is now violet/teal.)
 //!
 //! Why: KiteOS targets wide/square screens and one-handed edge gestures, so the UI is built from
 //! large rounded forms with layered depth instead of hairlines and chrome. Rules:
@@ -25,41 +26,52 @@ pub struct Theme {
     pub danger: Argb,
     pub shadow: Argb,
     pub on_accent: Argb,
+    /// Title bar gradient (top, bottom) and softkey bar background.
+    pub title0: Argb,
+    pub title1: Argb,
+    pub bar: Argb,
 }
 
 impl Theme {
+    /// KaiOS 4.0 inspired dark palette: ink-violet surfaces, vivid purple accent, teal secondary.
     pub fn dark() -> Theme {
         Theme {
             dark: true,
-            bg0: rgb(0x0E, 0x10, 0x24),
-            bg1: rgb(0x1C, 0x1F, 0x42),
-            surface: rgb(0x23, 0x27, 0x4B),
-            raised: rgb(0x31, 0x36, 0x66),
-            text: rgb(0xF3, 0xF4, 0xFF),
-            subtext: rgb(0xA3, 0xA8, 0xD4),
-            accent: rgb(0xFF, 0x7A, 0x59),
-            accent2: rgb(0xFF, 0xB3, 0x47),
-            ok: rgb(0x4A, 0xDE, 0x9A),
-            danger: rgb(0xFF, 0x5C, 0x7A),
-            shadow: rgba(0, 0, 8, 150),
-            on_accent: rgb(0x2A, 0x10, 0x08),
+            bg0: rgb(0x0C, 0x0A, 0x1C),
+            bg1: rgb(0x1A, 0x12, 0x40),
+            surface: rgb(0x17, 0x14, 0x2E),
+            raised: rgb(0x27, 0x22, 0x4C),
+            text: rgb(0xF6, 0xF4, 0xFF),
+            subtext: rgb(0xA9, 0xA4, 0xCF),
+            accent: rgb(0x7B, 0x3F, 0xF0),
+            accent2: rgb(0x2F, 0xD6, 0xC4),
+            ok: rgb(0x2B, 0xD9, 0x6B),
+            danger: rgb(0xFF, 0x4D, 0x5E),
+            shadow: rgba(0, 0, 10, 150),
+            on_accent: rgb(0xFF, 0xFF, 0xFF),
+            title0: rgb(0x7A, 0x3C, 0xE6),
+            title1: rgb(0x5B, 0x26, 0xBD),
+            bar: rgb(0x10, 0x0D, 0x22),
         }
     }
     pub fn light() -> Theme {
         Theme {
             dark: false,
-            bg0: rgb(0xEE, 0xF0, 0xFF),
-            bg1: rgb(0xDD, 0xE1, 0xFA),
+            bg0: rgb(0xF4, 0xF3, 0xF9),
+            bg1: rgb(0xE6, 0xE2, 0xF5),
             surface: rgb(0xFF, 0xFF, 0xFF),
-            raised: rgb(0xF4, 0xF5, 0xFF),
-            text: rgb(0x16, 0x18, 0x36),
-            subtext: rgb(0x5C, 0x61, 0x8F),
-            accent: rgb(0xF2, 0x5C, 0x3A),
-            accent2: rgb(0xFF, 0x9F, 0x2E),
-            ok: rgb(0x1E, 0xA9, 0x6B),
-            danger: rgb(0xE0, 0x3A, 0x5C),
-            shadow: rgba(30, 36, 90, 70),
+            raised: rgb(0xEF, 0xED, 0xF7),
+            text: rgb(0x16, 0x14, 0x2A),
+            subtext: rgb(0x6A, 0x67, 0x86),
+            accent: rgb(0x6B, 0x2F, 0xE0),
+            accent2: rgb(0x12, 0xB0, 0xA0),
+            ok: rgb(0x1F, 0xA9, 0x5B),
+            danger: rgb(0xE0, 0x36, 0x4A),
+            shadow: rgba(40, 30, 90, 70),
             on_accent: rgb(0xFF, 0xFF, 0xFF),
+            title0: rgb(0x7A, 0x3C, 0xE6),
+            title1: rgb(0x5B, 0x26, 0xBD),
+            bar: rgb(0xFF, 0xFF, 0xFF),
         }
     }
     pub fn background(&self, w: f32, h: f32) -> Paint {
