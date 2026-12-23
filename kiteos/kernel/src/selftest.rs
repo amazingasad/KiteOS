@@ -50,7 +50,7 @@ pub fn run(sys: &mut System) -> bool {
     ok &= c0 > 8;
     swipe(sys, w / 2.0, h - 20.0, w / 2.0, h * 0.3, 12); // unlock
     run_frames(sys, 40);
-    for id in ["settings", "2048", "chess", "ludo", "cards", "gallery", "media", "browser"] {
+    for id in ["settings", "2048", "chess", "ludo", "cards", "gallery", "media", "browser", "calculator", "snake", "blocks", "clocknotes"] {
         sys.launch(id, "", None);
         run_frames(sys, 40);
         let (s, c) = stats(sys);
@@ -62,7 +62,8 @@ pub fn run(sys: &mut System) -> bool {
     sys.launch("2048", "", None);
     run_frames(sys, 30);
     let (a, _) = stats(sys);
-    swipe(sys, w * 0.7, h * 0.5, w * 0.3, h * 0.5, 8);
+    swipe(sys, w * 0.62, h * 0.48, w * 0.36, h * 0.48, 8); // inside the centred 2048 board
+    run_frames(sys, 20);
     let (b, _) = stats(sys);
     kprintln!("SELFTEST gesture-changes-frame {}", if a != b { "ok" } else { "FAIL" });
     ok &= a != b;
