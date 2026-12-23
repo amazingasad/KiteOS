@@ -463,3 +463,45 @@ fn browser_v2_renders_and_runs_page_js() {
     let logs = r.logs().join("\n");
     assert!(!logs.contains("App error") && !logs.contains("Error"), "{}", logs);
 }
+
+/// README screenshots: one full-screen phone (1080x2400 @ 2.75, camera cutout) walk through the OS.
+#[test]
+fn phone_gallery_screenshots() {
+    let mut r = Rig::new(1080, 2400);
+    r.sys.set_density(2.75);
+    r.sys.set_insets(84.0, 0.0, 0.0, 0.0);
+    r.run(90);
+    r.unlock();
+    r.run(30);
+    r.png("ph_home.png");
+    for (id, args, name) in [
+        ("settings", "", "settings"),
+        ("browser", "{\"url\":\"kite:///apps/browser/demo.html\"}", "browser"),
+        ("files", "", "files"),
+        ("store", "", "store"),
+        ("music", "", "music"),
+        ("gallery", "", "gallery"),
+        ("media", "", "media"),
+        ("installer", "", "installer"),
+        ("2048", "", "2048"),
+        ("chess", "", "chess"),
+        ("ludo", "", "ludo"),
+        ("cards", "", "cards"),
+    ] {
+        r.sys.launch(id, args, None);
+        r.run(90);
+        r.png(&format!("ph_{}.png", name));
+        if name == "2048" {
+            r.swipe(1078.0, 1200.0, 300.0, 1200.0, 12); // right edge -> app switcher
+            r.png("ph_switcher.png");
+            r.tap(540.0, 1200.0);
+            r.run(40);
+        }
+        r.swipe(540.0, 2398.0, 540.0, 1400.0, 12); // bottom edge -> home
+        r.run(30);
+    }
+    r.sys.launch("2048", "", None);
+    r.run(40);
+    r.swipe(540.0, 2.0, 540.0, 1300.0, 12); // top edge -> shade
+    r.png("ph_shade.png");
+}

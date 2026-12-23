@@ -396,6 +396,62 @@ pub unsafe extern "C" fn kite_set_density(p: *mut Instance, density: f32) {
     }
 }
 
+/// Copy a host file into the OS storage (e.g. "/home/Downloads/photo.jpg"). Returns 1 on success.
+/// Only /home and /media are writable from the host; parent folders are created.
+#[no_mangle]
+pub unsafe extern "C" fn kite_push_file(p: *mut Instance, path: *const u8, path_len: i32, data: *const u8, len: i32) -> i32 {
+    let Some(i) = inst(p) else { return 0 };
+    if path.is_null() || path_len <= 0 || len < 0 || (len > 0 && data.is_null()) {
+        return 0;
+    }
+    let path = String::from_utf8_lossy(core::slice::from_raw_parts(path, path_len as usize)).to_string();
+    let norm = kite_core::fs::normalize(&path);
+    if !(norm.starts_with("/home/") || norm.starts_with("/media/")) {
+        return 0;
+    }
+    let bytes: &[u8] = if len == 0 { &[] } else { core::slice::from_raw_parts(data, len as usize) };
+    let mut s = i.sys.sys.borrow_mut();
+    if let Some(slash) = norm.rfind('/') {
+        if slash > 0 {
+            s.vfs.mkdir(&norm[..slash]);
+        }
+    }
+    let ok = s.vfs.write(&norm, bytes).is_ok();
+    drop(s);
+    if ok {
+        i.storage_dirty.set(true);
+    }
+    ok as i32
+}
+
+/// Size in bytes of an OS file, or -1 when it does not exist.
+#[no_mangle]
+pub unsafe extern "C" fn kite_file_size(p: *mut Instance, path: *const u8, path_len: i32) -> i32 {
+    let Some(i) = inst(p) else { return -1 };
+    if path.is_null() || path_len <= 0 {
+        return -1;
+    }
+    let path = String::from_utf8_lossy(core::slice::from_raw_parts(path, path_len as usize)).to_string();
+    i.sys.sys.borrow().vfs.read(&path).map(|d| d.len() as i32).unwrap_or(-1)
+}
+
+/// Copy an OS file into `buf`. Returns the number of bytes copied or -1.
+#[no_mangle]
+pub unsafe extern "C" fn kite_read_file(p: *mut Instance, path: *const u8, path_len: i32, buf: *mut u8, cap: i32) -> i32 {
+    let Some(i) = inst(p) else { return -1 };
+    if path.is_null() || path_len <= 0 || buf.is_null() || cap <= 0 {
+        return -1;
+    }
+    let path = String::from_utf8_lossy(core::slice::from_raw_parts(path, path_len as usize)).to_string();
+    match i.sys.sys.borrow().vfs.read(&path) {
+        Some(d) if d.len() <= cap as usize => {
+            core::ptr::copy_nonoverlapping(d.as_ptr(), buf, d.len());
+            d.len() as i32
+        }
+        _ => -1,
+    }
+}
+
 /// Force the OS to flush user data to the host now (used for snapshots).
 #[no_mangle]
 pub unsafe extern "C" fn kite_flush(p: *mut Instance) {

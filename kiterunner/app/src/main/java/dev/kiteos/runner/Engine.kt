@@ -189,6 +189,16 @@ class Engine(private val ctx: Context, private val sink: EngineSink) {
         key(kind, value, false)
     }
 
+    /** Copy a host file into the OS ("/home/Downloads/name"); result reported through [done] on the engine thread. */
+    fun pushFile(path: String, data: ByteArray, done: (Boolean) -> Unit) = h.post {
+        done(handle != 0L && NativeBridge.nativePushFile(handle, path, data))
+    }
+
+    /** Read a file out of the OS, or null when missing. */
+    fun pullFile(path: String, done: (ByteArray?) -> Unit) = h.post {
+        done(if (handle != 0L) NativeBridge.nativePullFile(handle, path) else null)
+    }
+
     fun screenshot() = h.post { if (handle != 0L) NativeBridge.nativeScreenshot(handle) }
     fun lock() = h.post { if (handle != 0L) NativeBridge.nativeLock(handle) }
 

@@ -108,7 +108,7 @@ kite/
 | Flashing a boot partition can brick a device. | Installer verifies SHA-256, auto-detects the boot partition, backs it up, verifies with `cmp`; Magisk variant stages the payload and requires `I_UNDERSTAND=yes` to flash. Test on a spare device. |
 | Kernel and Android lib cannot be built in the authoring sandbox. | CI (`ci-kiteos`, `ci-qemu`, `ci-kiterunner`) is the first real build; core logic is covered by 40+ host tests and a headless shell test; the kernel is type-checked and its asm assembled. Expect to fix small target-specific issues on the first CI run. |
 | No native HTTPS. | Virtual backend uses host-assisted HTTP(S); bare metal supports `http://` over virtio-net. |
-| CPU-only rendering. | Apps render at logical resolution and are upscaled; redraw only when dirty. GPU path is a future HAL extension. |
+| CPU-only rendering. | Apps render at physical resolution with vector text/icons (no up-scaling blur); redraw only when dirty. GPU path is a future HAL extension. See `docs/BROWSER.md` §1. |
 | Progressive JPEG / video codecs. | Baseline JPEG only; video is KMV1 (own simple format). Documented. |
 | Release key loss. | `tools/gen-keystore.sh` + secrets; CI falls back to a flagged ephemeral key. |
 
@@ -116,12 +116,8 @@ kite/
 
 Supported: `var/let/const`, functions, closures, arrows, template strings, `for`/`for-of`/`for-in`, `switch`, `try/catch`, `new`,
 `typeof`, `delete`, `?.`, `??`, object spread, Array/String/Math/JSON/Object methods, timers.
-Not supported: destructuring, classes, regex literals, `Date` constructor methods, modules.
+Also: Promises and `async`/`await`. Not supported: destructuring, classes, regex literals, `Date` constructor methods, modules.
 
 ## 9. Browser support (exact)
 
-HTML: html/head/body, h1-h6, p, div, span, a, ul/ol/li, br, hr, pre, b/i/em/strong/u/code, img, table-lite, form, input (text, checkbox, radio, submit),
-textarea, select/option, button, label. CSS: tag/class/id/descendant/child selectors, cascade+specificity, colour, font-size/weight, margin/padding,
-border, border-radius, background, width/height, display block/inline/flex-lite (row/column, gap, flex-grow, justify/align), text-align.
-JS: KiteScript subset with `document.getElementById/querySelector`, `textContent/innerHTML/value`, `addEventListener('click')`, `setTimeout/setInterval`, `alert`, `location.href`.
-Images: PNG, BMP, baseline JPEG. Forms: GET and POST. Not supported: scripts using regex/classes, CSS grid, animations, iframes, cookies, WebSockets, HTTPS on bare metal.
+See `docs/BROWSER.md` for the exact subset (HTML, CSS custom properties/grid/flex, Promises + async/await, fetch, per-origin storage, cookies, permissions) and how the engine plugs into the shell.

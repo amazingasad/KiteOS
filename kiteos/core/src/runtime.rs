@@ -341,7 +341,7 @@ pub fn err_page(url: &str, msg: &str) -> String {
     } else if low.contains("timed out") || low.contains("timeout") {
         ("Connection timed out", "The server took too long to respond.")
     } else if low.contains("tls") || low.contains("https") || low.contains("certificate") {
-        ("Secure connection failed", "This build can't verify HTTPS yet. Try the http:// version of the site.")
+        ("Secure connection failed", "HTTPS needs the host phone's network stack: run KiteOS inside KiteRunner, or try the http:// version of the site.")
     } else if low.contains("status") {
         ("The server returned an error", "The site is reachable but could not serve this page.")
     } else {

@@ -27,7 +27,7 @@ kiteos/SHA256SUMS                           sha256sum -c compatible, paths relat
 | `system` | `{path,size,sha256,crc32}` of `kiteos/system.kfs` |
 | `kernel` / `bootimg` | `{path,size,sha256}` or `null` |
 | `min_runner` | minimum KiteRunner version |
-| `display` | `{width,height,layout}` — `720x720`, `passport` |
+| `display` | `{width,height,layout}` — a default/hint only since v2.1: the OS adapts to whatever size, density and insets the host reports |
 
 ## KFS1 (system.kfs)
 
@@ -40,3 +40,11 @@ the kernel keeps it in RAM on QEMU, KiteRunner stores it per ROM and in snapshot
 * Recovery (`update-binary`): verifies `SHA256SUMS`, installs `system.kfs` to `/data/kiteos`, backs up and flashes `boot.img` (full ROMs).
 * Magisk module (`kiteos-magisk-<v>.zip`): stages `system.kfs`; flashing the boot image is a separate, explicit command.
 * KiteRunner: validates `rom.json`, recomputes the SHA-256 of `system.kfs`, parses KFS1, then boots the same `kite-core` OS in userspace.
+
+## v2.1 additions (still format 1)
+
+* `/store/catalog.json` and `/store/pkg/<id>.kapp` — the sample App Store feed and its packages (validated by `romtool`: the catalog version must match each package manifest).
+* `/data/.apps/<id>/` — user-installed apps (writable layer, never in `system.kfs`); the package manager is the only writer.
+* `.kapp` — app package ZIP, see `docs/STORE-API.md`.
+* `/data/browser/` — cookies, permissions, history, bookmarks and `sites/<origin>.json` (localStorage) written by the Browser; `/home/{Documents,Downloads,Pictures,Music,Videos}` — user files shown by Files.
+Older format-1 consumers keep working: nothing in `rom.json` changed.

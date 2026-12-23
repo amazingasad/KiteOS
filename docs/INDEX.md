@@ -152,3 +152,26 @@ Generated from the repository (roles come from each file's header). `Feeds` = th
 | `tools/qemu-smoke.sh` | CI boot smoke test — boots kernel.img in QEMU, waits for the boot marker, runs the scripted selftest, captures log + screenshot. | CI / manual workflows |
 | `tools/sign-apk.sh` | (re)sign and verify an APK with apksigner — for manual signing outside CI. | CI / manual workflows |
 | `tools/test-installer.sh` | exercises the recovery installer (update-binary) against a fake partition — good ZIP installs, tampered ZIP is rejected. | CI / manual workflows |
+| `docs/BROWSER.md` | rendering and browser-engine notes (DPI, vector text, supported HTML/CSS/JS subset) | documentation / build config |
+| `docs/STORE-API.md` | App Store catalog adapter contract and .kapp package format | documentation / build config |
+| `kiteos/apps/browser/data.json` | sample JSON for the engine demo `fetch()` | ROM ZIPs + KiteRunner APK |
+| `kiteos/apps/browser/demo.html` | browser engine demo page (grid, variables, fetch, async, storage) | ROM ZIPs + KiteRunner APK |
+| `kiteos/apps/browser/search.html` | local search-results page used by the address bar | ROM ZIPs + KiteRunner APK |
+| `kiteos/apps/files/main.ks` | Files app: own storage tree (KiteScript) | ROM ZIPs + KiteRunner APK |
+| `kiteos/apps/files/manifest.json` | KiteOS app manifest | ROM ZIPs + KiteRunner APK |
+| `kiteos/apps/installer/main.ks` | Installer app: .kapp sideloader (KiteScript) | ROM ZIPs + KiteRunner APK |
+| `kiteos/apps/installer/manifest.json` | KiteOS app manifest | ROM ZIPs + KiteRunner APK |
+| `kiteos/apps/music/main.ks` | Music app: queue, playlists, background playback (KiteScript) | ROM ZIPs + KiteRunner APK |
+| `kiteos/apps/music/manifest.json` | KiteOS app manifest | ROM ZIPs + KiteRunner APK |
+| `kiteos/apps/store/main.ks` | Store app: catalog adapters + storefront (KiteScript) | ROM ZIPs + KiteRunner APK |
+| `kiteos/apps/store/manifest.json` | KiteOS app manifest | ROM ZIPs + KiteRunner APK |
+| `kiteos/core/src/pkg.rs` | package manager: .kapp ZIP reader, manifest checks, transactional install/uninstall | ROM ZIPs + KiteRunner APK |
+| `kiteos/core/src/script/promise.rs` | Promises, microtask queue and async/await frame machine | ROM ZIPs + KiteRunner APK |
+| `kiteos/runner-lib/build.rs` | build script for the native runner library | KiteRunner APK |
+| `kiteos/store/catalog.json` | sample App Store feed shipped in the ROM at /store/catalog.json | ROM ZIPs |
+| `kiteos/store/packages/calc/main.ks` | sample store package source: calc | ROM ZIPs (packed to /store/pkg/calc.kapp) |
+| `kiteos/store/packages/calc/manifest.json` | sample store package manifest: calc | ROM ZIPs |
+| `kiteos/store/packages/clock/main.ks` | sample store package source: clock | ROM ZIPs (packed to /store/pkg/clock.kapp) |
+| `kiteos/store/packages/clock/manifest.json` | sample store package manifest: clock | ROM ZIPs |
+| `kiteos/store/packages/notes/main.ks` | sample store package source: notes | ROM ZIPs (packed to /store/pkg/notes.kapp) |
+| `kiteos/store/packages/notes/manifest.json` | sample store package manifest: notes | ROM ZIPs |

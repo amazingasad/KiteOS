@@ -294,6 +294,24 @@ private fun DisplayView(vm: RunnerViewModel, modifier: Modifier) {
 
 @Composable
 private fun DeviceMenu(vm: RunnerViewModel, onClose: () -> Unit, onSnap: () -> Unit) {
+    val sendPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) vm.sendFileToOs(uri) }
+    var exportPath by remember { mutableStateOf("/home/Downloads/") }
+    var exportAsk by remember { mutableStateOf(false) }
+    val exportPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri -> if (uri != null) vm.exportFromOs(exportPath.trim(), uri) }
+    if (exportAsk) {
+        AlertDialog(
+            onDismissRequest = { exportAsk = false },
+            title = { Text("Export from KiteOS") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Path of the file inside KiteOS", fontSize = 12.sp, color = Soft)
+                    OutlinedTextField(value = exportPath, onValueChange = { exportPath = it }, singleLine = true)
+                }
+            },
+            confirmButton = { TextButton(onClick = { exportAsk = false; exportPicker.launch(exportPath.trim().substringAfterLast('/').ifBlank { "export.bin" }) }) { Text("Choose destination") } },
+            dismissButton = { TextButton(onClick = { exportAsk = false }) { Text("Cancel") } },
+        )
+    }
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text("Virtual device") },
@@ -320,6 +338,8 @@ private fun DeviceMenu(vm: RunnerViewModel, onClose: () -> Unit, onSnap: () -> U
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
                     OutlinedButton(onClick = { vm.rotate(); onClose() }) { Text("Rotate") }
+                    OutlinedButton(onClick = { sendPicker.launch(arrayOf("*/*")) }) { Text("Send file to OS") }
+                    OutlinedButton(onClick = { exportAsk = true }) { Text("Export from OS") }
                     OutlinedButton(onClick = { vm.toggleFps() }) { Text(if (vm.showFps) "Hide FPS" else "Show FPS") }
                     OutlinedButton(onClick = { vm.showConsole = !vm.showConsole }) { Text(if (vm.showConsole) "Hide log" else "Log") }
                 }

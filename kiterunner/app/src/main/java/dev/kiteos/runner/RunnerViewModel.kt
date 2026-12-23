@@ -236,6 +236,40 @@ class RunnerViewModel(app: Application) : AndroidViewModel(app), EngineSink {
 
     fun takeSnapshot() = engine.snapshot()
 
+    // ---------------------------------------------------------------- files between Android and the OS
+    private fun displayName(uri: Uri): String {
+        val app = getApplication<Application>()
+        runCatching {
+            app.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) return c.getString(0)
+            }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/') ?: "file"
+    }
+
+    /** Copy a file picked on Android into the OS at /home/Downloads (max 32 MiB). */
+    fun sendFileToOs(uri: Uri) = io.execute {
+        val app = getApplication<Application>()
+        val name = displayName(uri).map { if (it.isLetterOrDigit() || it in ".-_ ") it else '_' }.joinToString("").ifBlank { "file" }
+        val data = runCatching { app.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+        if (data == null) { main.post { notice = "Could not read that file." }; return@execute }
+        if (data.size > 32 * 1024 * 1024) { main.post { notice = "File too large (32 MiB max)." }; return@execute }
+        engine.pushFile("/home/Downloads/$name", data) { ok ->
+            main.post { notice = if (ok) "Sent $name to KiteOS: open Files > Downloads." else "KiteOS is not running or storage is full." }
+        }
+    }
+
+    /** Copy a file from the OS (path like /home/Downloads/x.png) to a document the user created on Android. */
+    fun exportFromOs(osPath: String, dest: Uri) {
+        engine.pullFile(osPath) { data ->
+            io.execute {
+                if (data == null) { main.post { notice = "No such file in KiteOS: $osPath" }; return@execute }
+                val ok = runCatching { getApplication<Application>().contentResolver.openOutputStream(dest)?.use { it.write(data) } }.isSuccess
+                main.post { notice = if (ok) "Exported ${data.size} bytes." else "Could not write the destination file." }
+            }
+        }
+    }
+
     fun restoreSnapshot(s: SnapshotEntry) = io.execute {
         engine.restore(s.file.readBytes())
         main.post { notice = "Snapshot restored." }

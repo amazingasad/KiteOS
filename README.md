@@ -2,7 +2,7 @@
 
 KiteOS is a from-scratch mobile OS (Rust, no Linux/Android/Skia/Cairo/WebKit, zero third-party crates) with a gesture-driven
 "Soft Geometry" UI, a KaiOS-style scripting app model, a custom browser engine and built-in apps and games.
-**KiteRunner** is an Android app (Kotlin + Compose) that loads the same ROM ZIP and runs the OS on a virtual Passport-style device.
+**KiteRunner** is an Android app (Kotlin + Compose) that loads the same ROM ZIP and runs the OS full-screen on any Android phone (native resolution, safe-area insets, selectable device profiles).
 Everything builds on GitHub Actions — no local tooling needed.
 
 | You want to… | Read |
@@ -12,6 +12,8 @@ Everything builds on GitHub Actions — no local tooling needed.
 | Flash a rooted ARM64 device | `docs/FLASH-GUIDE.md` |
 | Write a KiteOS app | `docs/DEV-GUIDE.md` |
 | Use KiteRunner | `docs/RUNNER-GUIDE.md` |
+| Rendering + browser engine notes | `docs/BROWSER.md` |
+| Plug in an app-store server | `docs/STORE-API.md` |
 | See every file | `docs/INDEX.md` |
 
 ## Build status
@@ -29,31 +31,43 @@ Install the APK, pick the ROM ZIP in KiteRunner, tap Boot.
 
 ## Screenshots
 
-Rendered headlessly by the real OS code (`kiteos/core/tests/shell_tests.rs`, 720×720 "Passport" display).
+Rendered headlessly by the real OS code (`kiteos/core/tests/shell_tests.rs`, `phone_gallery_screenshots`): a 1080x2400 full-screen phone at 2.75x density with a camera cutout.
 
-| Home | Notification shade | App switcher |
-|---|---|---|
-| ![Home](docs/images/home.png) | ![Shade](docs/images/shade.png) | ![Switcher](docs/images/switcher.png) |
-
-| Settings | Browser | Gallery | Media |
+| Home | Notification shade | App switcher | Settings |
 |---|---|---|---|
-| ![Settings](docs/images/settings.png) | ![Browser](docs/images/browser.png) | ![Gallery](docs/images/gallery.png) | ![Media](docs/images/media.png) |
+| ![Home](docs/images/home.png) | ![Shade](docs/images/shade.png) | ![Switcher](docs/images/switcher.png) | ![Settings](docs/images/settings.png) |
+
+| Browser | Files | Store | Music |
+|---|---|---|---|
+| ![Browser](docs/images/browser.png) | ![Files](docs/images/files.png) | ![Store](docs/images/store.png) | ![Music](docs/images/music.png) |
+
+| Gallery | Media | Installer |
+|---|---|---|
+| ![Gallery](docs/images/gallery.png) | ![Media](docs/images/media.png) | ![Installer](docs/images/installer.png) |
 
 | 2048 | Chess | Ludo | Cards |
 |---|---|---|---|
 | ![2048](docs/images/2048.png) | ![Chess](docs/images/chess.png) | ![Ludo](docs/images/ludo.png) | ![Cards](docs/images/cards.png) |
 
-## What is in the box
+## What is in the box (v2.1)
 Kernel (AArch64, QEMU virt) · HAL (hardware + virtual) · memory manager · cooperative scheduler · KFS1 filesystem ·
-2D vector compositor · gesture recogniser + spring animation · virtio input/net · audio mixer · TCP/IP + HTTP client ·
-KiteScript interpreter + declarative UI · shell (launcher, status bar, shade, quick settings, lock screen, switcher, keyboard) ·
-apps: Settings, Browser, Gallery, Media (audio+video), 2048, Chess (minimax), Ludo (4 players + bots), Cards (Solitaire + High-Low).
+2D vector compositor with a vector font (crisp at any density) · gesture recogniser + spring animation · virtio input/net · audio mixer · TCP/IP + HTTP client ·
+KiteScript interpreter (with Promises and async/await) + declarative UI · shell (launcher, status bar, shade, quick settings, lock screen, switcher, keyboard) ·
+**full-screen layout** driven by host size, density and safe-area insets.
+
+Apps: **Browser** (tabs, search bar, history, bookmarks, downloads, permission prompts, site data; HTML5 subset with CSS variables, grid and flexbox, `fetch`, async/await, localStorage, cookies),
+**Files** (own storage tree: create/rename/move/copy/delete, inspector), **Gallery** (albums, viewer, zoom, delete/save to Files), **Music** (queue, playlists, background playback),
+**Installer** (sideload `.kapp` packages with permission review and rollback), **Store** (catalog-driven storefront, pluggable server adapter), **Settings** (display size, storage, browser data, store feed, about),
+Media (audio + video), 2048, Chess, Ludo, Cards.
+
+**KiteRunner** runs the same ROM ZIP edge-to-edge on any Android phone: native or scaled resolution, device profiles, rotate, FPS overlay, hardware keyboard, snapshots, and file transfer in/out of the OS.
 
 ## Honest limitations
 * **Real phones:** a generic bare-metal kernel cannot drive an arbitrary phone's display, touch or radios. The flashable ROM installs the payload and a boot image, and boots on QEMU `virt` and simple-framebuffer devices; other hardware needs a per-device HAL port (`kiteos/kernel/src/hal_hw.rs`). KiteRunner is the way to run KiteOS on any rooted phone today.
-* **Verification status:** the portable core, shell, apps (headless run + screenshots), ROM packager, recovery installer (fake partition) and the native engine's C ABI are tested on a host. The aarch64 kernel, the Android JNI library, the Compose app and the QEMU smoke test were written without those toolchains available and have not been built yet: CI is their first build, so expect to fix small issues on the first run.
-* No native HTTPS (host-assisted on KiteRunner), baseline JPEG only, no progressive JPEG, ZIP entries are stored uncompressed, rendering is CPU-based, kernel scheduler is cooperative, audio is not wired on the bare-metal target, QEMU keeps user data in RAM only.
-* Browser: documented subset only (ARCHITECTURE.md §9).
+* **Verification status:** the portable core, shell, apps (headless run + screenshots), ROM packager and the native engine's C ABI are tested on a host (`cargo test --workspace`). The aarch64 kernel, the Android JNI library and the Compose app are only built and exercised in CI; the new KiteRunner features (profiles, file transfer) have not been confirmed on a physical phone by the author.
+* **Browser is not Chrome:** it is a from-scratch engine with a documented subset (`docs/BROWSER.md`). No ES modules, classes, destructuring or regex literals; no IndexedDB, WebGL, `<canvas>`, `<video>`/`<audio>` elements, iframes or WebSockets. `await` is not supported inside `switch` cases.
+* **HTTPS** works only inside KiteRunner (the phone does the TLS); the bare-metal kernel speaks HTTP.
+* Baseline JPEG only, rendering is CPU-based (vector text and physical-resolution apps keep it sharp, but there is no GPU path), kernel scheduler is cooperative, audio is not wired on the bare-metal target, QEMU keeps user data in RAM only. Music plays WAV files.
 
 ## Layout
 `kiteos/` OS · `kiterunner/` Android app · `rom/` packaging · `tools/` scripts · `.github/workflows/` CI · `docs/` guides.

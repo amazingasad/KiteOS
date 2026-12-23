@@ -24,6 +24,9 @@ extern void kite_set_battery(Instance *p, int32_t pct, int32_t charging);
 extern void kite_set_insets(Instance *p, float top, float right, float bottom, float left);
 extern void kite_set_density(Instance *p, float density);
 extern void kite_flush(Instance *p);
+extern int32_t kite_push_file(Instance *p, const uint8_t *path, int32_t path_len, const uint8_t *data, int32_t len);
+extern int32_t kite_file_size(Instance *p, const uint8_t *path, int32_t path_len);
+extern int32_t kite_read_file(Instance *p, const uint8_t *path, int32_t path_len, uint8_t *buf, int32_t cap);
 extern int32_t kite_storage_size(Instance *p);
 extern int32_t kite_storage_copy(Instance *p, uint8_t *out, int32_t cap);
 extern int32_t kite_take_log(Instance *p, uint8_t *out, int32_t cap);
@@ -150,6 +153,41 @@ void J(nativeSetOnline)(JNIEnv *env, jobject self, jlong h, jboolean on) { (void
 void J(nativeSetBattery)(JNIEnv *env, jobject self, jlong h, jint pct, jboolean chg) { (void)env; (void)self; kite_set_battery(P(h), pct, chg ? 1 : 0); }
 void J(nativeSetInsets)(JNIEnv *env, jobject self, jlong h, jfloat t, jfloat r, jfloat b, jfloat l) { (void)env; (void)self; kite_set_insets(P(h), t, r, b, l); }
 void J(nativeSetDensity)(JNIEnv *env, jobject self, jlong h, jfloat d) { (void)env; (void)self; kite_set_density(P(h), d); }
+jboolean J(nativePushFile)(JNIEnv *env, jobject self, jlong h, jstring path, jbyteArray data) {
+    (void)self;
+    const char *cp = (*env)->GetStringUTFChars(env, path, NULL);
+    if (!cp) return JNI_FALSE;
+    jsize n = data ? (*env)->GetArrayLength(env, data) : 0;
+    jbyte *p = data ? (*env)->GetByteArrayElements(env, data, NULL) : NULL;
+    int32_t ok = kite_push_file(P(h), (const uint8_t *)cp, (int32_t)strlen(cp), (const uint8_t *)p, (int32_t)n);
+    if (p) (*env)->ReleaseByteArrayElements(env, data, p, JNI_ABORT);
+    (*env)->ReleaseStringUTFChars(env, path, cp);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+/* OS file contents, or null when the file does not exist. */
+jbyteArray J(nativePullFile)(JNIEnv *env, jobject self, jlong h, jstring path) {
+    (void)self;
+    const char *cp = (*env)->GetStringUTFChars(env, path, NULL);
+    if (!cp) return NULL;
+    int32_t plen = (int32_t)strlen(cp);
+    int32_t n = kite_file_size(P(h), (const uint8_t *)cp, plen);
+    jbyteArray arr = NULL;
+    if (n >= 0) {
+        uint8_t *tmp = (uint8_t *)malloc(n > 0 ? (size_t)n : 1);
+        if (tmp) {
+            int32_t got = kite_read_file(P(h), (const uint8_t *)cp, plen, tmp, n > 0 ? n : 1);
+            if (got >= 0) {
+                arr = (*env)->NewByteArray(env, got);
+                (*env)->SetByteArrayRegion(env, arr, 0, got, (const jbyte *)tmp);
+            }
+            free(tmp);
+        }
+    }
+    (*env)->ReleaseStringUTFChars(env, path, cp);
+    return arr;
+}
+
 void J(nativeFlush)(JNIEnv *env, jobject self, jlong h) { (void)env; (void)self; kite_flush(P(h)); }
 
 /* Pending user-data snapshot, or null when nothing new. */
