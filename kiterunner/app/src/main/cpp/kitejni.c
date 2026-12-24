@@ -126,9 +126,11 @@ jint J(nativeAudioRead)(JNIEnv *env, jobject self, jlong h, jshortArray out, jin
 jbyteArray J(nativeHttpNext)(JNIEnv *env, jobject self, jlong h) {
     (void)self;
     uint32_t id = 0;
-    uint8_t buf[4096 + 16];
-    int32_t n = kite_http_next(P(h), &id, buf + 12, 4096);
-    if (n < 0) return NULL;
+    enum { HTTP_CAP = 65536 };
+    uint8_t *buf = (uint8_t *)malloc(HTTP_CAP + 16);
+    if (!buf) return NULL;
+    int32_t n = kite_http_next(P(h), &id, buf + 12, HTTP_CAP);
+    if (n < 0) { free(buf); return NULL; }
     int k = 0;
     char num[12];
     uint32_t v = id;
@@ -138,7 +140,9 @@ jbyteArray J(nativeHttpNext)(JNIEnv *env, jobject self, jlong h) {
     while (len > 0) buf[k++] = (uint8_t)num[--len];
     buf[k++] = '\n';
     memmove(buf + k, buf + 12, (size_t)n);
-    return make_bytes(env, buf, k + n);
+    jbyteArray out = make_bytes(env, buf, k + n);
+    free(buf);
+    return out;
 }
 
 void J(nativeHttpDone)(JNIEnv *env, jobject self, jlong h, jint id, jbyteArray data, jboolean ok) {

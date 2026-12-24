@@ -114,7 +114,7 @@ impl<'a> Lay<'a> {
                 let node = self.dom.nodes[n].parent.unwrap_or(0);
                 let flush = |word: &mut String, out: &mut Vec<Piece>| {
                     if !word.is_empty() {
-                        let w = tw(word, size);
+                        let w = if s.bold { Surface::text_width_b(word, size) } else { tw(word, size) };
                         out.push(Piece::Word { s: core::mem::take(word), w, size, color: s.color, bold: s.bold, underline: s.underline, node });
                     }
                 };
@@ -122,7 +122,7 @@ impl<'a> Lay<'a> {
                     if ch.is_whitespace() {
                         flush(&mut word, out);
                         if !prev_space {
-                            out.push(Piece::Space { w: size * 0.75, size });
+                            out.push(Piece::Space { w: tw(" ", size), size });
                         }
                         prev_space = true;
                     } else {

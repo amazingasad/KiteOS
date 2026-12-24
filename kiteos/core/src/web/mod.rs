@@ -1565,9 +1565,10 @@ impl Page {
                     }
                 }
                 ItemKind::Text { s, size, color, bold, underline } => {
-                    g.text(s, ix, iy, *size, *color);
                     if *bold {
-                        g.text(s, ix + size / 14.0, iy, *size, *color);
+                        g.text_b(s, ix, iy, *size, *color);
+                    } else {
+                        g.text(s, ix, iy, *size, *color);
                     }
                     if *underline {
                         g.fill_rect(ix as i32, (iy + size + 1.0) as i32, it.w as i32, 1, *color);

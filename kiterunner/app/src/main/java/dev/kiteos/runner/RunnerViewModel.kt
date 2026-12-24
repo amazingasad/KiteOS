@@ -21,6 +21,7 @@ import java.util.concurrent.Executors
 data class Preset(val id: String, val label: String, val note: String, val fixedW: Int, val fixedH: Int, val density: Float, val scale: Float)
 
 val PRESETS = listOf(
+    Preset("auto", "Auto — smooth (recommended)", "Caps the render size so the OS stays fluid", 0, 0, 0f, -1f),
     Preset("native", "Native — this screen", "Pixel-exact, full screen", 0, 0, 0f, 1f),
     Preset("native75", "Balanced — 75% render", "Sharp enough, lighter on the CPU", 0, 0, 0f, 0.75f),
     Preset("native50", "Fast — 50% render", "For older phones", 0, 0, 0f, 0.5f),
@@ -51,7 +52,7 @@ class RunnerViewModel(app: Application) : AndroidViewModel(app), EngineSink {
 
     private var autoPaused = false
     private val prefs = app.getSharedPreferences("kiterunner", Context.MODE_PRIVATE)
-    var profileId by mutableStateOf(prefs.getString("profile", "native") ?: "native"); private set
+    var profileId by mutableStateOf(prefs.getString("profile2", "auto") ?: "auto"); private set
     var showFps by mutableStateOf(prefs.getBoolean("fps", false)); private set
     var activeProfile by mutableStateOf<DeviceProfile?>(null); private set
     var orientation by mutableIntStateOf(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED); private set
@@ -62,7 +63,7 @@ class RunnerViewModel(app: Application) : AndroidViewModel(app), EngineSink {
 
     fun chooseProfile(id: String) {
         profileId = id
-        prefs.edit().putString("profile", id).apply()
+        prefs.edit().putString("profile2", id).apply()
         if (showRunner && runState != RunState.OFF) restartWithProfile()
     }
 
@@ -76,6 +77,13 @@ class RunnerViewModel(app: Application) : AndroidViewModel(app), EngineSink {
         orientation = if (vpW > vpH) ActivityInfo.SCREEN_ORIENTATION_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
     }
 
+    /** Auto keeps the render under ~1.15 Mpx (720p-class phones stay native, 1080x2400 renders ~0.67x). */
+    private fun effScale(pr: Preset): Float {
+        if (pr.scale > 0f) return pr.scale
+        val px = (vpW.toFloat() * vpH.toFloat()).coerceAtLeast(1f)
+        return kotlin.math.sqrt(1_150_000f / px).coerceIn(0.5f, 1f)
+    }
+
     private fun preset(): Preset = PRESETS.firstOrNull { it.id == profileId } ?: PRESETS[0]
 
     private fun resolveProfile(): DeviceProfile {
@@ -83,9 +91,10 @@ class RunnerViewModel(app: Application) : AndroidViewModel(app), EngineSink {
         val dm = getApplication<Application>().resources.displayMetrics
         val land = if (vpW > 0) vpW > vpH else dm.widthPixels > dm.heightPixels
         return if (pr.fixedW == 0) {
-            val w = maxOf((vpW * pr.scale).toInt(), 240)
-            val h = maxOf((vpH * pr.scale).toInt(), 240)
-            DeviceProfile(pr.id, pr.label, w, h, dm.density * pr.scale, native = true)
+            val k = effScale(pr)
+            val w = maxOf((vpW * k).toInt(), 240)
+            val h = maxOf((vpH * k).toInt(), 240)
+            DeviceProfile(pr.id, pr.label, w, h, dm.density * k, native = true)
         } else {
             val lo = minOf(pr.fixedW, pr.fixedH)
             val hi = maxOf(pr.fixedW, pr.fixedH)
@@ -95,7 +104,7 @@ class RunnerViewModel(app: Application) : AndroidViewModel(app), EngineSink {
 
     private fun insetsFor(p: DeviceProfile): DisplayInsets {
         if (!p.native) return DisplayInsets()
-        val k = preset().scale
+        val k = effScale(preset())
         return DisplayInsets(vpIns.top * k, vpIns.right * k, vpIns.bottom * k, vpIns.left * k)
     }
 

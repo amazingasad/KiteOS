@@ -10,7 +10,7 @@ use crate::image::{self, ImageCache};
 use crate::input::{Gesture, Key};
 use crate::math::*;
 use crate::media::*;
-use crate::net::{split_url, HttpResponse};
+use crate::net::HttpResponse;
 use crate::script::{json, Interp, Value};
 use crate::theme::Theme;
 use crate::ui::*;
@@ -991,7 +991,7 @@ impl App {
         } else if url == "about:blank" || url.is_empty() {
             self.load_doc(slot, "about:blank", "<html><body></body></html>", push);
         } else if url.starts_with("http://") || url.starts_with("https://") {
-            if split_url(&url).is_err() {
+            if !valid_web_url(&url) {
                 let h = err_page(&url, "Invalid address");
                 self.load_doc(slot, &url, &h, push);
                 return;
@@ -2535,4 +2535,19 @@ impl Shared {
     fn web_cmds_take(&mut self) -> Vec<(u32, u8, String, String)> {
         core::mem::take(&mut self.cmds)
     }
+}
+
+/// http(s) address with a non-empty host (https is fetched by the host, so only the shape is checked here).
+fn valid_web_url(url: &str) -> bool {
+    let rest = match url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")) {
+        Some(r) => r,
+        None => return false,
+    };
+    let auth = rest.split(|c| c == '/' || c == '?' || c == '#').next().unwrap_or("");
+    let host = auth.rsplit('@').next().unwrap_or("");
+    let host = match host.rfind(':') {
+        Some(i) if host[i + 1..].chars().all(|c| c.is_ascii_digit()) => &host[..i],
+        _ => host,
+    };
+    !host.is_empty() && !host.contains(' ')
 }

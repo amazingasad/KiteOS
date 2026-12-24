@@ -67,6 +67,8 @@ Media (audio + video), **Calculator** (precedence parser), **Clock & Notes** (wo
 
 **KiteRunner** runs the same ROM ZIP edge-to-edge on any Android phone: native or scaled resolution, device profiles, rotate, FPS overlay, hardware keyboard, snapshots, and file transfer in/out of the OS.
 
+Typeface: Open Sans (SIL Open Font License 1.1, `kiteos/core/src/fonts/OFL-OpenSans.txt`). Icons follow the KaiOS action-icon guide (solid fills, 32x32 grid). Styling follows KaiOS Smart Touch / Metro: flat tiles, no gradients or shadows.
+
 ## Honest limitations
 * **Real phones:** a generic bare-metal kernel cannot drive an arbitrary phone's display, touch or radios. The flashable ROM installs the payload and a boot image, and boots on QEMU `virt` and simple-framebuffer devices; other hardware needs a per-device HAL port (`kiteos/kernel/src/hal_hw.rs`). KiteRunner is the way to run KiteOS on any rooted phone today.
 * **Verification status:** the portable core, shell, apps (headless run + screenshots), ROM packager and the native engine's C ABI are tested on a host (`cargo test --workspace`). The aarch64 kernel, the Android JNI library and the Compose app are only built and exercised in CI; the new KiteRunner features (profiles, file transfer) have not been confirmed on a physical phone by the author.

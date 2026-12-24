@@ -1,14 +1,27 @@
-// KiteOS app chrome (KaiOS 4.0 style): purple title bar with back circle, optional tab strip and
-// a three-slot softkey bar. Every app gets it automatically; apps describe it from render():
+// KiteOS app chrome (KaiOS Smart Touch style, flat/Metro): solid header with left-aligned title, optional tab strip and
+// a softkey bar that only appears when the app has real actions (generic Back / SELECT / Next Tab are implied by gestures and the D-pad). Every app gets it automatically; apps describe it from render():
 //   kite.chrome({ title, soft: ['Back','SELECT','Next Tab'], tabs: [..], tab: 0, action: 'plus', hide: false })
 // Hooks an app may define: onSoftkey('left'|'center'|'right') -> true if handled, onTab(i), onAction().
 var __ch = null;
 kite.chrome = function (o) { __ch = o; };
 
 var __prevh = 96;
+var __GENERIC = { 'Back': 1, 'Next Tab': 1, 'SELECT': 1, 'Close': 1, 'Home': 1, 'OPEN': 1, 'VIEW': 1, 'DETAILS': 1, 'PLAY': 0 };
+// Softkey labels that carry a real action; null when the bar would be empty.
+function __softs(c) {
+  if (!c || !c.soft) return null;
+  var out = [], any = false;
+  for (var i = 0; i < 3; i++) {
+    var t = c.soft[i] || '';
+    if (__GENERIC[t] == 1) t = '';
+    if (t) any = true;
+    out.push(t);
+  }
+  return any ? out : null;
+}
 function __chh(c) {
   if (!c || c.hide) return 0;
-  return 54 + (c.soft ? 42 : 0) + ((c.tabs && c.tabs.length) ? 38 : 0);
+  return 52 + (__softs(c) ? 44 : 0) + ((c.tabs && c.tabs.length) ? 40 : 0);
 }
 // kite.size is the content area (surface minus title bar, tabs and softkey bar); kite.full is the whole surface.
 function __frame() {
@@ -55,17 +68,12 @@ function __wrap(v, c) {
   var T = kite.theme;
   var kids = [];
   var title = c.title || __appname;
-  var left = (c.back === false) ? { type: 'spacer', w: 38 } :
-    { type: 'row', w: 38, h: 38, radius: 19, bg: '#9467EE', align: 'center', justify: 'center', onTap: function () { kite.emit('back'); }, children: [
-      { type: 'icon', name: 'back', size: 22, color: 'white' }
-    ] };
   var right = c.action ?
-    { type: 'row', w: 38, h: 38, radius: 19, bg: '#9467EE', align: 'center', justify: 'center', onTap: function () { if (typeof onAction == 'function') onAction(); }, children: [
-      { type: 'icon', name: c.action, size: 22, color: 'white' }
-    ] } : { type: 'spacer', w: 38 };
-  kids.push({ type: 'row', align: 'center', h: 54, padding: [0, 12, 0, 12], gap: 8, gradient: [T.title0, T.title1], children: [
-    left,
-    { type: 'text', text: title, size: 19, bold: true, color: 'white', flex: 1, textAlign: 'center' },
+    { type: 'row', w: 44, h: 44, align: 'center', justify: 'center', onTap: function () { if (typeof onAction == 'function') onAction(); }, children: [
+      { type: 'icon', name: c.action, size: 26, color: 'white' }
+    ] } : { type: 'spacer', w: 4 };
+  kids.push({ type: 'row', align: 'center', h: 52, padding: [0, 8, 0, 18], gap: 8, bg: T.title0, children: [
+    { type: 'text', text: title, size: 20, bold: true, color: 'white', flex: 1, wrap: false },
     right
   ] });
   if (c.tabs && c.tabs.length) {
@@ -73,22 +81,21 @@ function __wrap(v, c) {
     for (var i = 0; i < c.tabs.length; i++) {
       (function (k) {
         var on = k == (c.tab || 0);
-        tabs.push({ type: 'column', flex: 1, align: 'center', onTap: function () { __tabTo(k); }, children: [
-          { type: 'text', text: c.tabs[k], size: 10.5, bold: on, wrap: false, color: on ? 'accent' : 'subtext', padding: [12, 1, 9, 1], textAlign: 'center' },
-          { type: 'card', shadow: false, radius: 2, h: 3, w: 'fill', bg: on ? 'accent' : 'none', padding: 0, children: [] }
+        tabs.push({ type: 'column', flex: 1, align: 'center', bg: on ? T.title0 : T.bar, onTap: function () { __tabTo(k); }, children: [
+          { type: 'text', text: c.tabs[k], size: 11.5, bold: true, wrap: false, color: on ? 'white' : 'subtext', padding: [13, 1, 13, 1], textAlign: 'center' }
         ] });
       })(i);
     }
-    kids.push({ type: 'row', bg: 'surface', children: tabs });
+    kids.push({ type: 'row', h: 40, bg: T.bar, children: tabs });
   }
   if (v && typeof v == 'object' && !v.flex) v.flex = 1;
   kids.push(v);
-  if (c.soft) {
-    var s = c.soft;
-    kids.push({ type: 'row', align: 'center', h: 42, bg: T.bar, padding: [0, 14, 0, 14], children: [
-      { type: 'text', text: s[0] || '', size: 12, bold: true, flex: 1, onTap: function () { __soft('left'); } },
-      { type: 'text', text: s[1] || '', size: 12, bold: true, flex: 1, textAlign: 'center', color: 'accent', onTap: function () { __soft('center'); } },
-      { type: 'text', text: s[2] || '', size: 12, bold: true, flex: 1, textAlign: 'right', onTap: function () { __soft('right'); } }
+  var s = __softs(c);
+  if (s) {
+    kids.push({ type: 'row', align: 'center', h: 44, bg: T.bar, padding: [0, 18, 0, 18], children: [
+      { type: 'text', text: s[0], size: 13, bold: true, flex: 1, onTap: function () { __soft('left'); } },
+      { type: 'text', text: s[1], size: 13, bold: true, flex: 1, textAlign: 'center', color: 'accent2', onTap: function () { __soft('center'); } },
+      { type: 'text', text: s[2], size: 13, bold: true, flex: 1, textAlign: 'right', onTap: function () { __soft('right'); } }
     ] });
   }
   return { type: 'column', bg: 'bg', children: kids };

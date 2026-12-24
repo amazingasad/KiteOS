@@ -346,7 +346,7 @@ pub fn build(v: &Value, th: &Theme, parent_id: u32, idx: usize, depth: u32) -> O
                 n.pad = [10.0, 18.0, 10.0, 18.0];
             }
             if n.radius == 0.0 {
-                n.radius = 18.0;
+                n.radius = 8.0;
             }
         }
         Kind::Card => {
@@ -354,10 +354,7 @@ pub fn build(v: &Value, th: &Theme, parent_id: u32, idx: usize, depth: u32) -> O
                 n.bg = Some(th.card_paint(0.0, 100.0));
             }
             if n.radius == 0.0 {
-                n.radius = 24.0;
-            }
-            if !matches!(v.get("shadow"), Value::Bool(false)) {
-                n.shadow = true;
+                n.radius = 10.0;
             }
             if n.pad == [0.0; 4] {
                 n.pad = [16.0; 4];
@@ -367,7 +364,7 @@ pub fn build(v: &Value, th: &Theme, parent_id: u32, idx: usize, depth: u32) -> O
             if n.pad == [0.0; 4] {
                 n.pad = [12.0, 16.0, 12.0, 16.0];
             }
-            n.radius = if n.radius == 0.0 { 16.0 } else { n.radius };
+            n.radius = if n.radius == 0.0 { 8.0 } else { n.radius };
             if n.bg.is_none() {
                 n.bg = Some(Paint::Solid(th.raised));
             }
@@ -732,9 +729,6 @@ pub fn paint(n: &Node, ctx: &mut PaintCtx, ox: f32, oy: f32, alpha: f32) {
         (r, 1.0)
     };
     let _ = scale;
-    if n.shadow {
-        ctx.g.shadow(r.x, r.y + 6.0, r.w, r.h, n.radius, 18.0, mul_alpha(th.shadow, a));
-    }
     match n.kind {
         Kind::Button => {
             let (bgp, fg): (Paint, Argb) = match n.variant {
@@ -778,9 +772,10 @@ pub fn paint(n: &Node, ctx: &mut PaintCtx, ox: f32, oy: f32, alpha: f32) {
                     _ => r.x + n.pad[3],
                 };
                 let y = r.y + n.pad[0] + i as f32 * lh + (lh - n.size) / 2.0;
-                ctx.g.text(line, x, y, n.size, col);
                 if n.bold {
-                    ctx.g.text(line, x + n.size / 14.0, y, n.size, col);
+                    ctx.g.text_b(line, x, y, n.size, col);
+                } else {
+                    ctx.g.text(line, x, y, n.size, col);
                 }
             }
         }
@@ -817,7 +812,6 @@ pub fn paint(n: &Node, ctx: &mut PaintCtx, ox: f32, oy: f32, alpha: f32) {
             ctx.g.rrect(r.x, cy - 3.0, r.w, 6.0, 3.0, mul_alpha(th.raised, a));
             let f = clampf((n.value - n.min) / maxf(n.max - n.min, 0.0001), 0.0, 1.0);
             ctx.g.rrect(r.x, cy - 3.0, maxf(6.0, r.w * f), 6.0, 3.0, mul_alpha(th.accent, a));
-            ctx.g.shadow(r.x + r.w * f - 11.0, cy - 11.0, 22.0, 22.0, 11.0, 6.0, mul_alpha(th.shadow, a));
             ctx.g.circle(r.x + r.w * f, cy, 11.0, mul_alpha(0xFFFF_FFFF, a));
         }
         Kind::Input => {

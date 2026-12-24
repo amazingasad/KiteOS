@@ -56,6 +56,7 @@ struct Kb {
     start: (f32, f32),
     cur: (f32, f32),
     fired: bool,
+    hold: u32,
 }
 
 pub struct System {
@@ -156,7 +157,7 @@ fn trunc(s: &str, max: usize) -> String {
 }
 
 const KB_ROWS: [&str; 3] = ["qwertyuiop", "asdfghjkl", "zxcvbnm"];
-const KB_SYM: [&str; 3] = ["1234567890", "@#$%&-+()/", "*\"':;!?,."];
+const KB_SYM: [&str; 3] = ["1234567890", "@#$%&-+()/", "*\"':;!?"];
 const TILES: [(&str, &str); 8] = [("Wi-Fi", "wifi"), ("Theme", "moon"), ("Sound", "volume"), ("Quiet", "bell"), ("Lock", "lock"), ("Shot", "camera"), ("Settings", "gear"), ("Power", "bolt")];
 
 impl System {
@@ -221,7 +222,7 @@ impl System {
             lockt: Spring::tuned(if locked { 1.0 } else { 0.0 }, 240.0, 0.9),
             pin: String::new(),
             pin_err: 0.0,
-            kb: Kb { v: Spring::tuned(0.0, 300.0, 0.9), shift: false, caps: false, sym: false, down: None, id: None, start: (0.0, 0.0), cur: (0.0, 0.0), fired: false },
+            kb: Kb { v: Spring::tuned(0.0, 300.0, 0.9), shift: false, caps: false, sym: false, down: None, id: None, start: (0.0, 0.0), cur: (0.0, 0.0), fired: false, hold: 0 },
             kb_hidden: false,
             banner: None,
             toast: None,
@@ -311,7 +312,7 @@ impl System {
         }
     }
     fn kb_h(&self) -> f32 {
-        150.0 * self.dp
+        196.0 * self.dp
     }
     pub fn app_rect(&self) -> Rect {
         let kbh = self.kb_h() * self.kb.v.x;
@@ -713,8 +714,20 @@ impl System {
                 let net = self.net.as_mut().unwrap();
                 let j = net.http_begin(&r.method, &r.url, r.headers.clone(), r.body.clone());
                 self.net_jobs.insert(j, r.id);
-            } else if self.hal.host_http_available() && r.method == "GET" {
-                match self.hal.host_http_begin(&r.url) {
+            } else if self.hal.host_http_available() {
+                // plain GETs travel as the bare URL; anything richer is wrapped as "KREQ\nMETHOD\nURL\nHeader: v...\n\nbody"
+                let wire = if r.method == "GET" && r.headers.is_empty() {
+                    r.url.clone()
+                } else {
+                    let mut w = format!("KREQ\n{}\n{}\n", r.method, r.url);
+                    for (k, v) in &r.headers {
+                        w.push_str(&format!("{}: {}\n", k, v.replace('\n', " ")));
+                    }
+                    w.push_str("\n");
+                    w.push_str(&String::from_utf8_lossy(&r.body));
+                    w
+                };
+                match self.hal.host_http_begin(&wire) {
                     Some(j) => {
                         self.host_jobs.insert(j, (r.id, r.url.clone()));
                     }
@@ -736,6 +749,26 @@ impl System {
         for (j, res) in self.hal.host_http_poll() {
             if let Some((id, url)) = self.host_jobs.remove(&j) {
                 let r = res.map(|body| {
+                    // rich reply from KiteRunner: "KRES\nstatus\nfinal-url\nheader: v\n...\n\nbody"
+                    if body.starts_with(b"KRES\n") {
+                        if let Some(p) = body.windows(2).position(|w| w == b"\n\n") {
+                            let head = String::from_utf8_lossy(&body[5..p]).to_string();
+                            let mut lines = head.lines();
+                            let status = lines.next().and_then(|l| l.trim().parse::<u16>().ok()).unwrap_or(200);
+                            let final_url = lines.next().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).unwrap_or_else(|| url.clone());
+                            let mut headers = Vec::new();
+                            for l in lines {
+                                if let Some(i) = l.find(':') {
+                                    headers.push((l[..i].trim().to_ascii_lowercase(), l[i + 1..].trim().to_string()));
+                                }
+                            }
+                            let rest = body[p + 2..].to_vec();
+                            if !headers.iter().any(|(k, _)| k == "content-type") {
+                                headers.push(("content-type".to_string(), "text/html".to_string()));
+                            }
+                            return HttpResponse { status, headers, body: rest, url: final_url };
+                        }
+                    }
                     let ct = if body.starts_with(b"\x89PNG") || body.starts_with(&[0xFF, 0xD8]) || body.starts_with(b"BM") { "image/*" } else { "text/html" };
                     HttpResponse { status: 200, headers: vec![("content-type".to_string(), ct.to_string())], body, url }
                 });
@@ -774,6 +807,15 @@ impl System {
         step!(self.eb);
         step!(self.lockt);
         step!(self.kb.v);
+        if let Some((_, '\u{3}')) = self.kb.down {
+            self.kb.hold += 1;
+            if self.kb.hold > 22 && self.kb.hold % 3 == 0 {
+                self.send_key(Key::Backspace);
+            }
+            moving = true;
+        } else {
+            self.kb.hold = 0;
+        }
         // keyboard visibility follows the foreground app's focus
         let want = match self.fg {
             Some(i) if self.appt.target > 0.5 && self.sw.target < 0.5 && !self.locked => self.apps[i].app.wants_keyboard(),
@@ -1455,9 +1497,21 @@ impl System {
                         self.draw_home(&mut hs);
                         self.hs_fresh = true;
                     }
-                    scr.rrect(0.0, 0.0, w, h, 0.0, th.bg0);
-                    let s = 1.0 - 0.06 * t;
-                    scr.blit_scaled(&hs, w * (1.0 - s) / 2.0, h * (1.0 - s) / 2.0, w * s, h * s, 0.0, 1.0 - 0.5 * t);
+                    scr.blit_scaled(&hs, 0.0, 0.0, w, h, 0.0, 1.0);
+                    scr.tint(rgba(0, 0, 0, (150.0 * clampf(t, 0.0, 1.0)) as u8 as u32 as u8));
+                    self.home_surf = hs;
+                } else if self.shade.x > 0.01 || self.drawer.x > 0.01 {
+                    // an overlay is moving over home: reuse the cached snapshot instead of repainting the launcher
+                    let mut hs = core::mem::replace(&mut self.home_surf, Surface::new(1, 1));
+                    if hs.w != self.w || hs.h != self.h {
+                        hs = Surface::new(self.w, self.h);
+                        self.hs_fresh = false;
+                    }
+                    if !self.hs_fresh {
+                        self.draw_home(&mut hs);
+                        self.hs_fresh = true;
+                    }
+                    scr.blit_scaled(&hs, 0.0, 0.0, w, h, 0.0, 1.0);
                     self.home_surf = hs;
                 } else {
                     self.hs_fresh = false;
@@ -1466,6 +1520,7 @@ impl System {
             }
             if let Some(i) = self.fg {
                 if t > 0.001 && i < self.apps.len() {
+                    crate::gfx::FAST_BLIT.store(if t < 0.999 { 1 } else { 0 }, core::sync::atomic::Ordering::Relaxed);
                     let full = self.app_rect();
                     let r = lerp_rect(&self.origin, &full, t.min(1.2));
                     let radius = lerp(self.d(18.0), 0.0, clampf(t, 0.0, 1.0));
@@ -1479,6 +1534,7 @@ impl System {
                         scr.shadow(r.x + ex, r.y, r.w, r.h, 0.0, self.d(16.0), th.shadow);
                     }
                     scr.blit_scaled(&self.apps[i].app.surf, r.x + ex, r.y, r.w, r.h, radius, alpha);
+                    crate::gfx::FAST_BLIT.store(0, core::sync::atomic::Ordering::Relaxed);
                 }
             }
         }
@@ -1564,9 +1620,9 @@ impl System {
             let on = self.tile_on(i);
             let (label, icon) = TILES[i];
             if on {
-                g.rrect(t.x, t.y, t.w, t.h, t.w * 0.34, th.accent_paint(t.x, t.y, t.w, t.h));
+                g.rrect(t.x, t.y, t.w, t.h, t.w * 0.12, th.accent_paint(t.x, t.y, t.w, t.h));
             } else {
-                g.rrect(t.x, t.y, t.w, t.h, t.w * 0.34, th.raised);
+                g.rrect(t.x, t.y, t.w, t.h, t.w * 0.12, th.raised);
             }
             draw_icon(g, icon, t.x + t.w / 2.0, t.y + t.h / 2.0 - self.d(4.0), t.w * 0.38, if on { th.on_accent } else { th.text });
             ctext(g, label, t.x + t.w / 2.0, t.y + t.h - self.d(13.0), self.d(8.0), if on { th.on_accent } else { th.subtext });
@@ -1677,23 +1733,38 @@ impl System {
         let r = self.kb_rect();
         let rows = if self.kb.sym { KB_SYM } else { KB_ROWS };
         let pad = self.d(4.0);
-        let rh = (r.h - pad * 6.0) / 4.0;
+        let rh = (r.h - pad * 5.0) / 4.0;
+        let kw = (r.w - pad * 11.0) / 10.0;
         let mut out = Vec::new();
         for (ri, row) in rows.iter().enumerate() {
             let n = row.chars().count();
-            let kw = (r.w - pad * 11.0) / 10.0;
-            let total = n as f32 * kw + (n as f32 - 1.0) * pad;
-            let x0 = (r.w - total) / 2.0;
-            for (ci, ch) in row.chars().enumerate() {
-                out.push((ch, rect(x0 + ci as f32 * (kw + pad), r.y + pad * 1.5 + ri as f32 * (rh + pad), kw, rh), ""));
+            let y = r.y + pad + ri as f32 * (rh + pad);
+            if ri == 2 {
+                // shift | 7 keys | backspace, the two side keys sharing the remaining width
+                let side = (r.w - pad * 2.0 - n as f32 * kw - (n as f32 + 1.0) * pad) / 2.0;
+                out.push(('\u{2}', rect(pad, y, side, rh), "shift"));
+                for (ci, ch) in row.chars().enumerate() {
+                    out.push((ch, rect(pad + side + pad + ci as f32 * (kw + pad), y, kw, rh), ""));
+                }
+                out.push(('\u{3}', rect(r.w - pad - side, y, side, rh), "back"));
+            } else {
+                let total = n as f32 * kw + (n as f32 - 1.0) * pad;
+                let x0 = (r.w - total) / 2.0;
+                for (ci, ch) in row.chars().enumerate() {
+                    out.push((ch, rect(x0 + ci as f32 * (kw + pad), y, kw, rh), ""));
+                }
             }
         }
-        let by = r.y + pad * 1.5 + 3.0 * (rh + pad);
-        let wk = self.d(52.0);
-        out.push(('\u{1}', rect(pad * 2.0, by, wk, rh), "123"));
-        out.push((' ', rect(pad * 3.0 + wk, by, r.w - wk * 3.0 - pad * 8.0, rh), "space"));
-        out.push(('\u{2}', rect(r.w - wk * 2.0 - pad * 4.0, by, wk, rh), "shift"));
-        out.push(('\n', rect(r.w - wk - pad * 2.0, by, wk, rh), "enter"));
+        let by = r.y + pad + 3.0 * (rh + pad);
+        let wk = kw * 1.7;
+        let we = kw * 2.2;
+        out.push(('\u{1}', rect(pad, by, wk, rh), "123"));
+        out.push((',', rect(pad * 2.0 + wk, by, kw, rh), ""));
+        let sx = pad * 3.0 + wk + kw;
+        let sw = r.w - sx - pad * 3.0 - kw - we;
+        out.push((' ', rect(sx, by, sw, rh), "space"));
+        out.push(('.', rect(sx + sw + pad, by, kw, rh), ""));
+        out.push(('\n', rect(r.w - pad - we, by, we, rh), "enter"));
         out
     }
 
@@ -1706,6 +1777,10 @@ impl System {
                 self.kb.cur = (t.x, t.y);
                 self.kb.fired = false;
                 self.kb.down = keys.iter().enumerate().find(|(_, (_, r, _))| r.contains(t.x, t.y)).map(|(i, (c, _, _))| (i, *c));
+                if let Some((_, '\u{3}')) = self.kb.down {
+                    self.send_key(Key::Backspace);
+                    self.kb.hold = 0;
+                }
             }
             Phase::Move => {
                 self.kb.cur = (t.x, t.y);
@@ -1735,7 +1810,7 @@ impl System {
             }
             Phase::Up => {
                 if let Some((i, c)) = self.kb.down.take() {
-                    if keys.get(i).map(|k| k.1.contains(t.x, t.y)).unwrap_or(false) {
+                    if c != '\u{3}' && keys.get(i).map(|k| k.1.contains(t.x, t.y)).unwrap_or(false) {
                         self.kb_press(c);
                     }
                 }
@@ -1750,6 +1825,7 @@ impl System {
             '\u{2}' => {
                 self.kb.shift = !self.kb.shift;
             }
+            '\u{3}' => self.send_key(Key::Backspace),
             '\n' => self.send_key(Key::Enter),
             ' ' => self.send_key(Key::Char(' ')),
             c => {
@@ -1772,28 +1848,42 @@ impl System {
     fn draw_keyboard(&self, g: &mut Surface) {
         let th = self.th;
         let r = self.kb_rect();
-        g.shadow(r.x, r.y, r.w, r.h + self.d(20.0), self.d(20.0), self.d(14.0), th.shadow);
-        g.rrect(r.x, r.y, r.w, r.h + self.d(30.0), self.d(20.0), mix(th.bg1, th.surface, 0.5));
+        g.rrect(r.x, r.y, r.w, r.h + self.d(30.0), 0.0, th.bar);
         let pressed = self.kb.down.map(|(i, _)| i);
         for (i, (c, kr, label)) in self.kb_keys().into_iter().enumerate() {
             let special = !label.is_empty();
             let down = pressed == Some(i);
-            let fill = if down { th.accent } else if label == "enter" { th.accent_paint(kr.x, kr.y, kr.w, kr.h).at(kr.x, kr.y) } else if special { th.raised } else { mix(th.raised, th.surface, 0.35) };
-            let fill = if label == "shift" && self.kb.shift { th.accent2 } else { fill };
-            g.rrect(kr.x, kr.y + if down { self.d(1.0) } else { 0.0 }, kr.w, kr.h, self.d(9.0), fill);
-            let tc = if down || label == "enter" || (label == "shift" && self.kb.shift) { th.on_accent } else { th.text };
-            let txt = match label {
-                "123" => if self.kb.sym { "abc".to_string() } else { "123".to_string() },
-                "space" => "".to_string(),
-                "shift" => "^".to_string(),
-                "enter" => "ok".to_string(),
-                _ => {
-                    if self.kb.shift && !self.kb.sym { c.to_ascii_uppercase().to_string() } else { c.to_string() }
-                }
+            let fill = if down {
+                th.accent
+            } else if label == "enter" {
+                th.accent
+            } else if label == "shift" && self.kb.shift {
+                th.accent2
+            } else if special {
+                th.raised
+            } else {
+                mix(th.raised, th.surface, 0.45)
             };
-            ctext(g, &txt, kr.x + kr.w / 2.0, kr.y + kr.h / 2.0 - self.d(7.0), self.d(14.0), tc);
-            if label == "space" {
-                g.rrect(kr.x + kr.w / 2.0 - self.d(24.0), kr.y + kr.h / 2.0 - self.d(1.5), self.d(48.0), self.d(3.0), self.d(1.5), th.subtext);
+            g.rrect(kr.x, kr.y, kr.w, kr.h, self.d(6.0), fill);
+            let tc = if down || label == "enter" || (label == "shift" && self.kb.shift) { th.on_accent } else { th.text };
+            let (cx, cy) = (kr.x + kr.w / 2.0, kr.y + kr.h / 2.0);
+            match label {
+                "shift" => draw_icon(g, "shift", cx, cy, self.d(20.0), tc),
+                "back" => draw_icon(g, "backspace", cx, cy, self.d(24.0), tc),
+                "enter" => draw_icon(g, "enter", cx, cy, self.d(22.0), tc),
+                "space" => {
+                    g.rrect(cx - self.d(26.0), cy - self.d(1.5), self.d(52.0), self.d(3.0), self.d(1.5), th.subtext);
+                }
+                _ => {
+                    let txt = if label == "123" {
+                        if self.kb.sym { "abc".to_string() } else { "123".to_string() }
+                    } else if self.kb.shift && !self.kb.sym {
+                        c.to_ascii_uppercase().to_string()
+                    } else {
+                        c.to_string()
+                    };
+                    ctext(g, &txt, cx, cy - self.d(8.0), self.d(16.0), tc);
+                }
             }
         }
     }

@@ -2,7 +2,7 @@
 //! lines, gradients, soft shadows, text and scaled blits. Software rasteriser
 //! designed for tight inner loops and damage-free full-frame composition at
 //! 60 fps on mid-range ARM cores. No Skia / Cairo / any external code.
-use crate::font;
+use crate::ttf;
 use crate::math::*;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -131,6 +131,10 @@ pub struct Surface {
     /// Logical→pixel scale applied to every drawing primitive (1.0 = raw pixels).
     pub k: f32,
 }
+
+/// Set by the shell while a transition is moving so window blits may use cheap nearest sampling.
+pub static FAST_BLIT: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+pub static SHADOWS_ENABLED: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
 
 impl Surface {
     pub fn new(w: i32, h: i32) -> Surface {
@@ -381,6 +385,11 @@ impl Surface {
 
     /// Soft drop shadow for a rounded rectangle.
     pub fn shadow(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, blur: f32, c: Argb) {
+        // KaiOS Smart Touch is flat (Metro): no drop shadows. Kept as a no-op so callers stay simple.
+        if SHADOWS_ENABLED.load(core::sync::atomic::Ordering::Relaxed) == 0 {
+            let _ = (x, y, w, h, r, blur, c);
+            return;
+        }
         if self.k != 1.0 {
             let k = self.k;
             self.k = 1.0;
@@ -531,88 +540,74 @@ impl Surface {
         }
     }
 
-    /// Grid unit -> px for a given text size (cap height = 6 units = 0.82 * size).
+    /// em size in px for a text `size` (size = line cell height; Open Sans cap height lands at ~0.75 * size).
     #[inline]
-    fn text_unit(size: f32) -> f32 {
-        size / 7.3
+    pub fn em(size: f32) -> f32 {
+        size * 1.05
     }
 
     pub fn text_width(s: &str, size: f32) -> f32 {
-        let sc = Self::text_unit(size);
-        let mut w = 0.0;
-        for ch in s.chars() {
-            w += font::advance(ch) * sc;
-        }
-        w
+        ttf::width(s, Self::em(size), false)
+    }
+    pub fn text_width_b(s: &str, size: f32) -> f32 {
+        ttf::width(s, Self::em(size), true)
     }
 
     /// Draws text with top-left at (x,y); returns advance width. size = line cell height in px.
     pub fn text(&mut self, s: &str, x: f32, y: f32, size: f32, c: Argb) -> f32 {
+        self.text_face(s, x, y, size, c, false)
+    }
+    pub fn text_b(&mut self, s: &str, x: f32, y: f32, size: f32, c: Argb) -> f32 {
+        self.text_face(s, x, y, size, c, true)
+    }
+
+    fn text_face(&mut self, s: &str, x: f32, y: f32, size: f32, c: Argb, bold: bool) -> f32 {
         if self.k != 1.0 {
             let k = self.k;
             self.k = 1.0;
-            let r = self.text(s, x * k, y * k, size * k, c);
+            let r = self.text_face(s, x * k, y * k, size * k, c, bold);
             self.k = k;
             return r / k;
         }
-        let sc = Self::text_unit(size);
+        let px = Self::em(size);
+        let base = floorf(y + 0.88 * size + 0.5) as i32;
         let mut cx = x;
+        let (cx0, cy0, cx1, cy1) = (self.clip.x0, self.clip.y0, self.clip.x1, self.clip.y1);
+        let ca = c >> 24;
         for ch in s.chars() {
-            let (adv, path) = font::glyph(ch);
-            if !path.is_empty() {
-                self.glyph(path, adv, cx, y + 0.06 * size - 0.5 * sc, sc, c);
+            let adv = ttf::advance(ch, px, bold);
+            if ch != ' ' {
+                let gx = floorf(cx + 0.5) as i32;
+                ttf::with_glyph(ch, px, bold, |g| {
+                    let (ox, oy) = (gx + g.left, base - g.top);
+                    if ox >= cx1 || oy >= cy1 || ox + g.w <= cx0 || oy + g.h <= cy0 {
+                        return;
+                    }
+                    for gy in 0..g.h {
+                        let py = oy + gy;
+                        if py < cy0 || py >= cy1 {
+                            continue;
+                        }
+                        let row = (py * self.w) as usize;
+                        for gxx in 0..g.w {
+                            let pxx = ox + gxx;
+                            if pxx < cx0 || pxx >= cx1 {
+                                continue;
+                            }
+                            let v = g.a[(gy * g.w + gxx) as usize] as u32;
+                            if v == 0 {
+                                continue;
+                            }
+                            let a = v * ca / 255;
+                            let i = row + pxx as usize;
+                            self.px[i] = if a >= 255 { 0xFF00_0000 | (c & 0x00FF_FFFF) } else { blend(self.px[i], c, a) };
+                        }
+                    }
+                });
             }
-            cx += adv * sc;
+            cx += adv;
         }
         cx - x
-    }
-
-    /// Exact distance-field AA of a stroked glyph: coverage = max over capsule segments.
-    fn glyph(&mut self, path: &str, adv: f32, ox: f32, oy: f32, sc: f32, c: Argb) {
-        let mut segs: Vec<[f32; 4]> = Vec::with_capacity(24);
-        font::flatten(path, if sc > 3.0 { 12.0 } else { 20.0 }, &mut segs);
-        let hw = maxf(0.39 * sc, 0.55); // half stroke width in px
-        let bx0 = floorf(ox - hw - 1.0) as i32;
-        let by0 = floorf(oy - hw - 1.0) as i32;
-        let bx1 = ceilf(ox + (adv + 0.8) * sc + hw + 1.0) as i32;
-        let by1 = ceilf(oy + 9.0 * sc + hw + 1.0) as i32;
-        let (cx0, cy0, cx1, cy1) = (self.clip.x0, self.clip.y0, self.clip.x1, self.clip.y1);
-        if bx1 <= cx0 || bx0 >= cx1 || by1 <= cy0 || by0 >= cy1 {
-            return;
-        }
-        let w = (bx1 - bx0).max(1) as usize;
-        let h = (by1 - by0).max(1) as usize;
-        let mut cov = vec![0.0f32; w * h];
-        for sg in &segs {
-            let (ax, ay, bx, by) = (ox + sg[0] * sc, oy + sg[1] * sc, ox + sg[2] * sc, oy + sg[3] * sc);
-            let (dx, dy) = (bx - ax, by - ay);
-            let l2 = dx * dx + dy * dy;
-            let x0 = (floorf(minf(ax, bx) - hw - 1.0) as i32).max(bx0);
-            let x1 = (ceilf(maxf(ax, bx) + hw + 1.0) as i32).min(bx1);
-            let y0 = (floorf(minf(ay, by) - hw - 1.0) as i32).max(by0);
-            let y1 = (ceilf(maxf(ay, by) + hw + 1.0) as i32).min(by1);
-            for py in y0..y1 {
-                for px in x0..x1 {
-                    let (qx, qy) = (px as f32 + 0.5 - ax, py as f32 + 0.5 - ay);
-                    let t = if l2 > 1e-6 { clampf((qx * dx + qy * dy) / l2, 0.0, 1.0) } else { 0.0 };
-                    let (ex, ey) = (qx - dx * t, qy - dy * t);
-                    let d = sqrtf(ex * ex + ey * ey);
-                    let v = clampf(hw + 0.5 - d, 0.0, 1.0);
-                    let i = (py - by0) as usize * w + (px - bx0) as usize;
-                    if v > cov[i] {
-                        cov[i] = v;
-                    }
-                }
-            }
-        }
-        for py in by0.max(cy0)..by1.min(cy1) {
-            for px in bx0.max(cx0)..bx1.min(cx1) {
-                let v = cov[(py - by0) as usize * w + (px - bx0) as usize];
-                if v > 0.0 {
-                    self.put(px, py, c, v);
-                }
-            }
-        }
     }
 
     pub fn blit(&mut self, src: &Surface, dx: i32, dy: i32, alpha: f32) {
@@ -672,15 +667,86 @@ impl Surface {
         // 1:1 integer-aligned blit (the common case for a settled app window): row copies
         let unit = absf(kx - 1.0) < 0.002 && absf(ky - 1.0) < 0.002 && absf(dx - floorf(dx)) < 0.002 && absf(dy - floorf(dy)) < 0.002;
         let down = kx > 1.8 || ky > 1.8;
+        // while a transition is moving, nearest sampling through per-column tables is plenty and 5x cheaper
+        let fast = !unit && !down && FAST_BLIT.load(core::sync::atomic::Ordering::Relaxed) != 0;
         let (cx0, cx1) = (dx + r, dx + dw - r);
         let (cy0, cy1) = (dy + r, dy + dh - r);
+        let ncol = (ix1 - ix0).max(0) as usize;
+        let mut cols: Vec<(i32, i32, u32)> = Vec::new();
+        if !unit && !down {
+            cols.reserve(ncol);
+            for px in ix0..ix1 {
+                let u = clampf((px as f32 + 0.5 - dx) * kx, 0.0, src.w as f32 - 0.001);
+                if fast {
+                    cols.push((u as i32, u as i32, 0));
+                } else {
+                    let uu = clampf(u - 0.5, 0.0, (src.w - 1) as f32);
+                    let x0 = uu as i32;
+                    cols.push((x0, (x0 + 1).min(src.w - 1), ((uu - x0 as f32) * 256.0) as u32));
+                }
+            }
+        }
+        let sw = src.w as usize;
+        let (ldx, ldy) = (dx as i32, dy as i32);
         for py in iy0..iy1 {
             let pyc = py as f32 + 0.5;
             let v = (pyc - dy) * ky;
             let row_corner = r > 0.5 && (pyc < cy0 || pyc > cy1);
             let edge_row = pyc - dy < 1.0 || dy + dh - pyc < 1.0;
+            // interior span of this row: no coverage maths needed
+            let (lx, rx) = if edge_row || row_corner { (ix1, ix1) } else { (ix0.max(ceilf(dx + 1.0) as i32), ix1.min(floorf(dx + dw - 1.0) as i32)) };
+            let (lx, rx) = if lx < rx { (lx, rx) } else { (ix1, ix1) };
+            let drow = (py * self.w) as usize;
+            if unit && a256 >= 255 && lx < rx {
+                let sy = (py - ldy).clamp(0, src.h - 1) as usize;
+                let sx = lx - ldx;
+                if sx >= 0 && sx + (rx - lx) <= src.w {
+                    let srow = sy * sw + sx as usize;
+                    let n = (rx - lx) as usize;
+                    self.px[drow + lx as usize..drow + rx as usize].copy_from_slice(&src.px[srow..srow + n]);
+                }
+            }
+            // fast interior for scaled blits
+            let mut done_lo = ix1;
+            let mut done_hi = ix1;
+            if !unit && !down && lx < rx {
+                let (vy, y0i, y1i, fy);
+                if fast {
+                    vy = clampf(v, 0.0, src.h as f32 - 0.001);
+                    y0i = vy as usize;
+                    y1i = y0i;
+                    fy = 0;
+                } else {
+                    let vv = clampf(v - 0.5, 0.0, (src.h - 1) as f32);
+                    y0i = vv as usize;
+                    y1i = (y0i + 1).min(src.h as usize - 1);
+                    fy = ((vv - y0i as f32) * 256.0) as u32;
+                }
+                let (r0, r1) = (y0i * sw, y1i * sw);
+                for px in lx..rx {
+                    let (c0, c1, fx) = cols[(px - ix0) as usize];
+                    let sv = if fast {
+                        src.px[r0 + c0 as usize]
+                    } else {
+                        let top = lerp_px(src.px[r0 + c0 as usize], src.px[r0 + c1 as usize], fx);
+                        let bot = lerp_px(src.px[r1 + c0 as usize], src.px[r1 + c1 as usize], fx);
+                        lerp_px(top, bot, fy)
+                    };
+                    let i = drow + px as usize;
+                    self.px[i] = if a256 >= 255 { 0xFF00_0000 | (sv & 0x00FF_FFFF) } else { blend(self.px[i], sv, a256) };
+                }
+                done_lo = lx;
+                done_hi = rx;
+            } else if unit && a256 >= 255 && lx < rx {
+                done_lo = lx;
+                done_hi = rx;
+            }
             let mut px = ix0;
             while px < ix1 {
+                if px >= done_lo && px < done_hi {
+                    px = done_hi;
+                    continue;
+                }
                 let pxc = px as f32 + 0.5;
                 let need_cov = edge_row || (row_corner && (pxc < cx0 || pxc > cx1)) || pxc - dx < 1.0 || dx + dw - pxc < 1.0;
                 let mut a = a256;
@@ -692,17 +758,17 @@ impl Surface {
                     }
                     a = (cov * 255.0) as u32;
                 }
-                let s = if unit {
-                    let sx = px - dx as i32;
-                    let sy = py - dy as i32;
+                let sv = if unit {
+                    let sx = px - ldx;
+                    let sy = py - ldy;
                     src.get(sx.clamp(0, src.w - 1), sy.clamp(0, src.h - 1))
                 } else if down {
                     sample4(src, (pxc - dx) * kx, v, 0.25 * kx, 0.25 * ky)
                 } else {
                     bilinear(src, (pxc - dx) * kx, v)
                 };
-                let i = (py * self.w + px) as usize;
-                self.px[i] = if a >= 255 { 0xFF00_0000 | (s & 0x00FF_FFFF) } else { blend(self.px[i], s, a) };
+                let i = drow + px as usize;
+                self.px[i] = if a >= 255 { 0xFF00_0000 | (sv & 0x00FF_FFFF) } else { blend(self.px[i], sv, a) };
                 px += 1;
             }
         }

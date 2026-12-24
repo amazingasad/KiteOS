@@ -103,7 +103,7 @@ function render() {
   for (var r = 0; r < rows.length; r++) {
     var cells = [];
     for (var c = 0; c < rows[r].length; c++) cells.push(btn(rows[r][c][0], rows[r][c][1], rows[r][c][2]));
-    grid.push({ type: 'row', flex: 1, gap: 8, children: cells });
+    grid.push({ type: 'row', flex: 1, gap: 8, align: 'stretch', children: cells });
   }
   var big = shown.length > 12 ? 30 : shown.length > 9 ? 38 : 48;
   return { type: 'column', children: [

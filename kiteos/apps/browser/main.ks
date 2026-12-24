@@ -3,6 +3,7 @@
 var DIR = '/data/browser';
 var HOME = 'kite:///apps/browser/home.html';
 var MAX_TABS = 8;
+var SEARCH = 'https://html.duckduckgo.com/html/?q=%s';
 
 var tabs = [];          // {page, title, url, last}
 var cur = 0;
@@ -65,11 +66,12 @@ function closeTab(i) {
   kite.invalidate();
 }
 function switchTab(i) { cur = i; screen = 'web'; editing = false; syncAddr(); kite.invalidate(); }
-function syncAddr() { var t = tab(); addr = t && t.url != 'about:blank' ? t.url : ''; }
+function syncAddr() { var t = tab(); addr = t && t.url != 'about:blank' && t.url != HOME ? t.url : ''; }
 
 // ------------------------------------------------------------------ navigation
 function searchUrl(q) {
-  var tpl = kite.system.get('browser_search', 'kite:///apps/browser/search.html?q=%s');
+  var tpl = kite.system.get('browser_search', SEARCH);
+  if (!tpl || tpl.indexOf('%s') < 0 || tpl.indexOf('apps/browser/search.html') >= 0) tpl = SEARCH;   // old stub default
   return tpl.replace('%s', encodeURIComponent(q));
 }
 function looksLikeUrl(t) {
@@ -149,7 +151,7 @@ function onTick(dt) {
     if (i.url != t.url || i.title != t.title) {
       var urlChanged = i.url != t.url;
       t.url = i.url; t.title = i.title;
-      if (k == cur && !editing) addr = i.url == 'about:blank' ? '' : i.url;
+      if (k == cur && !editing) addr = (i.url == 'about:blank' || i.url == HOME) ? '' : i.url;
       if (i.url.indexOf('http') == 0 || i.url.indexOf('kite') == 0) { if (k == cur) kite.storage.set('last', i.url); }
       if (!i.loading) recordHistory(i.url, i.title);
       kite.invalidate();
@@ -198,7 +200,7 @@ function clearSite(s) {
 function ib(icon, onTap, on, disabled, badge) {
   var kids = [{ type: 'icon', name: icon, size: 22, color: disabled ? 'subtext' : on ? 'accent' : 'text' }];
   if (badge != null) kids = [{ type: 'text', text: '' + badge, size: 12, bold: true, color: 'text' }];
-  return { type: 'column', w: 48, h: 44, align: 'center', justify: 'center', radius: 22, onTap: disabled ? null : onTap, children: kids };
+  return { type: 'column', w: 48, h: 44, align: 'center', justify: 'center', radius: 6, onTap: disabled ? null : onTap, children: kids };
 }
 function pageHead(title, right) {
   var kids = [
@@ -223,8 +225,8 @@ function clip(s, n) { return s.length > n ? s.substring(0, n - 1) + '…' : s; }
 function topBar() {
   var t = tab(), i = kite.web.info(t.page) || { loading: false, url: '' };
   var secure = i.url.indexOf('kite:') == 0 || i.url.indexOf('file:') == 0;
-  return { type: 'row', gap: 4, align: 'center', padding: [6, 8, 4, 8], children: [
-    { type: 'icon', name: secure ? 'shield' : 'globe', size: 16, color: secure ? 'ok' : 'subtext' },
+  return { type: 'row', gap: 4, align: 'center', padding: [8, 10, 8, 10], bg: kite.theme.title0, children: [
+    { type: 'icon', name: secure ? 'shield' : 'globe', size: 18, color: 'white' },
     { type: 'input', id: 'addr', flex: 1, value: addr, placeholder: 'Search or enter address',
       onChange: function (v) { addr = v; editing = true; kite.invalidate(); }, onSubmit: function (v) { go(v); } },
     ib(i.loading ? 'close' : 'refresh', function () { if (i.loading) kite.web.stop(t.page); else kite.web.reload(t.page); })
@@ -233,7 +235,7 @@ function topBar() {
 function bottomBar() {
   var t = tab(), i = kite.web.info(t.page) || { canBack: false, canForward: false, url: '' };
   var marked = isMarked(i.url) >= 0;
-  return { type: 'row', align: 'center', justify: 'between', padding: [2, 6, 2, 6], children: [
+  return { type: 'row', align: 'center', justify: 'between', padding: [2, 6, 2, 6], bg: kite.theme.bar, children: [
     ib('back', function () { kite.web.back(t.page); }, false, !i.canBack),
     ib('forward', function () { kite.web.forward(t.page); }, false, !i.canForward),
     ib(marked ? 'star' : 'bookmark', toggleMark, marked),

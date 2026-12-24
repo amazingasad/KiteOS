@@ -15,6 +15,7 @@ import android.net.NetworkCapabilities
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
+import android.os.Looper
 import android.os.HandlerThread
 import android.os.Process
 import android.os.SystemClock
@@ -47,6 +48,7 @@ interface EngineSink {
 
 class Engine(private val ctx: Context, private val sink: EngineSink) {
     companion object {
+        const val USER_AGENT = "Mozilla/5.0 (Linux; Android 14; KiteOS) AppleWebKit/537.36 (KHTML, like Gecko) Mobile Safari/537.36 KiteOS/2.1"
         const val PHASE_DOWN = 0
         const val PHASE_MOVE = 1
         const val PHASE_UP = 2
@@ -69,7 +71,7 @@ class Engine(private val ctx: Context, private val sink: EngineSink) {
     private var presented = 0
     private var fpsStamp = 0L
     private var bitmap: Bitmap? = null
-    private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val paint = Paint()
     private var track: AudioTrack? = null
     private val audioBuf = ShortArray(4096)
     private var audioPos = 0
@@ -229,7 +231,11 @@ class Engine(private val ctx: Context, private val sink: EngineSink) {
         displayH = profile.h
         NativeBridge.nativeSetDensity(hd, profile.density)
         NativeBridge.nativeSetInsets(hd, insets.top, insets.right, insets.bottom, insets.left)
-        bitmap = Bitmap.createBitmap(profile.w, profile.h, Bitmap.Config.ARGB_8888)
+        bitmap = Bitmap.createBitmap(profile.w, profile.h, Bitmap.Config.ARGB_8888).also { it.setHasAlpha(false) }
+        // Let the system compositor (GPU) scale the frame to the screen instead of re-scaling it on the CPU every frame.
+        val fw = profile.w
+        val fh = profile.h
+        Handler(Looper.getMainLooper()).post { synchronized(surfaceLock) { holder }?.setFixedSize(fw, fh) }
         base = SystemClock.elapsedRealtime()
         frameNo = 0
         presented = 0
@@ -362,9 +368,9 @@ class Engine(private val ctx: Context, private val sink: EngineSink) {
             val nl = s.indexOf('\n')
             if (nl < 0) continue
             val id = s.substring(0, nl).toIntOrNull() ?: continue
-            val url = s.substring(nl + 1)
+            val wire = s.substring(nl + 1)
             net.execute {
-                val r = fetch(url)
+                val r = fetch(wire)
                 h.post {
                     if (handle == me && me != 0L) {
                         if (r.first != null) NativeBridge.nativeHttpDone(me, id, r.first, true)
@@ -375,21 +381,51 @@ class Engine(private val ctx: Context, private val sink: EngineSink) {
         }
     }
 
-    private fun fetch(start: String): Pair<ByteArray?, String?> {
-        var url = start
+    /** Wire format from the OS: a bare URL (plain GET) or "KREQ\nMETHOD\nURL\nHeader: v\n...\n\nbody". Replies use "KRES\nstatus\nfinal-url\nheaders\n\nbody". */
+    private fun fetch(wire: String): Pair<ByteArray?, String?> {
+        var method = "GET"
+        var url = wire.trim()
+        val headers = ArrayList<Pair<String, String>>()
+        var body: ByteArray? = null
+        if (wire.startsWith("KREQ\n")) {
+            val split = wire.indexOf("\n\n", 5)
+            val head = if (split >= 0) wire.substring(5, split) else wire.substring(5)
+            if (split >= 0) body = wire.substring(split + 2).toByteArray(Charsets.UTF_8)
+            val ls = head.split('\n')
+            method = ls.getOrNull(0)?.trim().orEmpty().ifEmpty { "GET" }
+            url = ls.getOrNull(1)?.trim().orEmpty()
+            for (i in 2 until ls.size) {
+                val c = ls[i].indexOf(':')
+                if (c > 0) headers.add(ls[i].substring(0, c).trim() to ls[i].substring(c + 1).trim())
+            }
+        }
+        val setCookies = ArrayList<String>()
         try {
-            for (hop in 0..6) {
+            for (hop in 0..8) {
                 val c = URL(url).openConnection() as HttpURLConnection
                 c.instanceFollowRedirects = false
-                c.connectTimeout = 10_000
-                c.readTimeout = 15_000
-                c.setRequestProperty("User-Agent", "KiteOS/1.0 (KiteRunner)")
-                c.setRequestProperty("Accept", "*/*")
+                c.connectTimeout = 12_000
+                c.readTimeout = 20_000
+                c.requestMethod = method
+                c.setRequestProperty("User-Agent", USER_AGENT)
+                c.setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/*,*/*;q=0.8")
+                c.setRequestProperty("Accept-Language", "en-US,en;q=0.9")
+                for ((k, v) in headers) if (!k.equals("User-Agent", true) && !k.equals("Host", true) && !k.equals("Content-Length", true)) c.setRequestProperty(k, v)
+                if (body != null && method != "GET" && method != "HEAD") {
+                    c.doOutput = true
+                    c.setFixedLengthStreamingMode(body.size)
+                    c.outputStream.use { it.write(body) }
+                }
                 val code = c.responseCode
-                if (code in 300..399) {
+                c.headerFields?.get("Set-Cookie")?.let { setCookies.addAll(it) }
+                if (code in 300..399 && code != 304) {
                     val loc = c.getHeaderField("Location") ?: return Pair(null, "redirect without Location")
                     url = URL(URL(url), loc).toString()
                     c.disconnect()
+                    if (code == 301 || code == 302 || code == 303) {
+                        method = "GET"
+                        body = null
+                    }
                     continue
                 }
                 val stream = if (code >= 400) c.errorStream else c.inputStream
@@ -400,13 +436,28 @@ class Engine(private val ctx: Context, private val sink: EngineSink) {
                         val n = s.read(buf)
                         if (n < 0) break
                         out.write(buf, 0, n)
-                        if (out.size() > 8 * 1024 * 1024) break
+                        if (out.size() > 12 * 1024 * 1024) break
                     }
                 }
+                val ct = c.contentType ?: ""
+                val loc = c.getHeaderField("Content-Disposition")
                 c.disconnect()
-                return Pair(out.toByteArray(), null)
+                val head = StringBuilder("KRES\n").append(code).append('\n').append(url).append('\n')
+                if (ct.isNotEmpty()) head.append("Content-Type: ").append(ct.replace('\n', ' ')).append('\n')
+                if (loc != null) head.append("Content-Disposition: ").append(loc.replace('\n', ' ')).append('\n')
+                for (sc in setCookies) head.append("Set-Cookie: ").append(sc.replace('\n', ' ')).append('\n')
+                head.append('\n')
+                val hb = head.toString().toByteArray(Charsets.UTF_8)
+                val res = ByteArray(hb.size + out.size())
+                System.arraycopy(hb, 0, res, 0, hb.size)
+                System.arraycopy(out.toByteArray(), 0, res, hb.size, out.size())
+                return Pair(res, null)
             }
             return Pair(null, "too many redirects")
+        } catch (e: java.net.UnknownHostException) {
+            return Pair(null, "Server not found: ${e.message}")
+        } catch (e: java.net.SocketTimeoutException) {
+            return Pair(null, "The connection timed out")
         } catch (e: Exception) {
             return Pair(null, e.message ?: e.javaClass.simpleName)
         }

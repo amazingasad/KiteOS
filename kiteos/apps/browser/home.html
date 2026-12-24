@@ -3,34 +3,44 @@
 <head>
 <title>KiteOS Start</title>
 <style>
-body { margin: 0; padding: 16px; background: #F4F5FF; color: #161836; font-family: sans-serif; }
-h1 { font-size: 26px; margin: 4px 0 2px 0; color: #5E6AD2; }
-p { color: #5C618F; line-height: 1.4; }
-.row { display: flex; gap: 10px; flex-wrap: wrap; margin: 12px 0; }
-.card { background: #FFFFFF; border-radius: 16px; padding: 12px; width: 140px; }
-.card h3 { margin: 0 0 4px 0; font-size: 14px; }
-a { color: #3E63DD; }
-form { display: flex; gap: 6px; margin: 10px 0; }
-input[type=text] { flex: 1; padding: 8px; border-radius: 10px; border: 1px solid #C9CCE8; }
-button { padding: 8px 14px; border-radius: 10px; background: #5E6AD2; color: #FFFFFF; }
-#out { margin-top: 8px; font-weight: bold; color: #30A46C; }
+body { margin: 0; padding: 0; background: #0F0B26; color: #FFFFFF; font-family: sans-serif; }
+.hero { background: #7A3CE6; padding: 22px 16px 18px 16px; }
+h1 { font-size: 26px; margin: 0 0 4px 0; }
+.sub { color: #E0D4FF; margin: 0; font-size: 14px; }
+form { display: flex; gap: 8px; margin: 14px 0 0 0; }
+input[type=text] { flex: 1; padding: 11px; border-radius: 6px; border: 0; background: #FFFFFF; color: #161836; font-size: 16px; }
+button { padding: 11px 18px; border-radius: 6px; background: #2FD6C4; color: #08201D; font-size: 16px; font-weight: bold; border: 0; }
+h2 { font-size: 13px; color: #A9A4CF; margin: 18px 16px 8px 16px; }
+.tiles { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 16px; }
+.t { width: 150px; padding: 16px 12px; border-radius: 6px; color: #FFFFFF; font-size: 16px; font-weight: bold; }
+.t small { display: block; font-weight: normal; font-size: 12px; margin-top: 3px; color: #FFFFFFCC; }
+a { color: #FFFFFF; text-decoration: none; }
+.b1 { background: #1E88E5; } .b2 { background: #7A3CE6; } .b3 { background: #E8590C; } .b4 { background: #12A87A; }
+.b5 { background: #C2255C; } .b6 { background: #3B5BDB; }
 </style>
 </head>
 <body>
-<h1>KiteOS Browser</h1>
-<p>Rendered by KiteOS's own engine: HTML parser, CSS cascade, flexbox-lite layout and a JavaScript subset.</p>
-<div class="row">
-  <div class="card"><h3>Capability test</h3><p><a href="kite:///apps/browser/test.html">Open test page</a></p></div>
-  <div class="card"><h3>Engine demo</h3><p><a href="kite:///apps/browser/demo.html">Grid, fetch, async</a></p></div>
-  <div class="card"><h3>About</h3><p><a href="kite:///apps/browser/about.html">What is supported</a></p></div>
+<div class="hero">
+  <h1>KiteOS Browser</h1>
+  <p class="sub">Search the web or pick a site</p>
+  <form action="https://html.duckduckgo.com/html/" method="get">
+    <input type="text" name="q" placeholder="Search DuckDuckGo">
+    <button type="submit">Search</button>
+  </form>
 </div>
-<form action="kite:///apps/browser/test.html" method="get">
-  <input type="text" name="q" value="hello">
-  <button type="submit">Go</button>
-</form>
-<p>Click the button to run JavaScript:</p>
-<button id="b" onclick="document.getElementById('out').textContent = 'Clicked ' + (++n) + ' time(s)'">Click me</button>
-<div id="out"></div>
-<script>var n = 0;</script>
+<h2>QUICK LINKS</h2>
+<div class="tiles">
+  <a class="t b1" href="https://en.m.wikipedia.org/">Wikipedia<small>Free encyclopedia</small></a>
+  <a class="t b2" href="https://lite.duckduckgo.com/lite/">DuckDuckGo<small>Private search</small></a>
+  <a class="t b3" href="https://news.ycombinator.com/">Hacker News<small>Tech headlines</small></a>
+  <a class="t b4" href="https://text.npr.org/">NPR Text<small>News without clutter</small></a>
+  <a class="t b5" href="https://lite.cnn.com/">CNN Lite<small>Fast headlines</small></a>
+  <a class="t b6" href="https://developer.kaiostech.com/">KaiOS Developer<small>Docs and design guide</small></a>
+</div>
+<h2>THIS DEVICE</h2>
+<div class="tiles">
+  <a class="t b6" href="kite:///apps/browser/test.html">Engine test<small>Capability page</small></a>
+  <a class="t b2" href="kite:///apps/browser/about.html">About<small>What is supported</small></a>
+</div>
 </body>
 </html>

@@ -45,3 +45,14 @@ Not supported: IndexedDB, WebGL, `<canvas>`, `<video>`/`<audio>` elements (use t
 Tabs (max 8) and tab switcher, address/search bar with bookmark and history suggestions, back/forward/reload/stop, bookmarks, history (300 entries), downloads, per-site panel (cookies, storage size, saved permissions, "clear site data"), permission prompts with "remember my choice", offline and error pages with "Try again".
 Responses the engine cannot display (non-text, or `Content-Disposition: attachment`) are saved to `/home/Downloads/<name>` (numbered if the name exists), logged in the Downloads list and shown in Files > Downloads. Tapping a download opens it in Gallery, Music, Installer (`.kapp`) or Files.
 Settings > Browser data clears history, cookies, site data and permissions (bookmarks are kept).
+
+## Host-assisted HTTP(S) wire format (KiteRunner)
+The OS never speaks TLS itself. Plain GETs without headers are handed to the host as the bare URL; everything else is wrapped:
+
+    KREQ\nMETHOD\nURL\nHeader: value\n...\n\nbody
+
+The host (KiteRunner `Engine.fetch`) performs the request, follows redirects, and answers with:
+
+    KRES\nstatus\nfinal-url\nContent-Type: ...\nSet-Cookie: ...\n\nbody
+
+If a host replies with a bare body (older runners) the OS falls back to status 200 and a guessed content type.

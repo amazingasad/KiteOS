@@ -8,6 +8,7 @@ pub const OS_VERSION: &str = "2.1.0";
 pub mod anim;
 pub mod chess;
 pub mod font;
+pub mod ttf;
 pub mod fs;
 pub mod gfx;
 pub mod hal;

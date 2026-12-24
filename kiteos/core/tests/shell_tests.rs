@@ -661,3 +661,28 @@ fn kaios_apps() {
         r.run(20);
     }
 }
+
+/// Host-assisted HTTP: the rich KREQ/KRES wire format carries method, headers, status, final URL and content type.
+#[test]
+fn browser_search_and_rich_host_http() {
+    let mut r = Rig::new(1080, 2400);
+    r.sys.set_density(2.75);
+    r.sys.set_insets(84.0, 0.0, 0.0, 0.0);
+    {
+        let mut h = r.hal.borrow_mut();
+        h.http_enabled = true;
+        h.http_handler = Some(Box::new(|wire: &str| {
+            eprintln!("HOST GOT: {:?}", wire.lines().take(4).collect::<Vec<_>>());
+            let page = "<html><head><title>Results</title></head><body><h1>Search results</h1><p>KiteOS wire ok</p><a href=\"/next\">Next page</a></body></html>";
+            let mut out = b"KRES\n200\nhttps://example.test/final/\nContent-Type: text/html; charset=utf-8\n\n".to_vec();
+            out.extend_from_slice(page.as_bytes());
+            Ok(out)
+        }));
+    }
+    r.run(90);
+    r.unlock();
+    r.run(30);
+    r.sys.launch("browser", "{\"url\":\"https://example.test/start\"}", None);
+    r.run(120);
+    r.png("browser_wire.png");
+}

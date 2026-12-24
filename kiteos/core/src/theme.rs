@@ -3,6 +3,7 @@
 //!
 //! Why: KiteOS targets wide/square screens and one-handed edge gestures, so the UI is built from
 //! large rounded forms with layered depth instead of hairlines and chrome. Rules:
+//!   0. v4: flat Metro-style (KaiOS Smart Touch): solid fills, no gradients, no drop shadows.
 //!   1. Everything is a card: radius 20-28 dp, never sharp corners.
 //!   2. Depth through 3 layers (backdrop < surface < raised), expressed with soft shadows and a
 //!      faint top-lit gradient, not borders.
@@ -50,7 +51,7 @@ impl Theme {
             shadow: rgba(0, 0, 10, 150),
             on_accent: rgb(0xFF, 0xFF, 0xFF),
             title0: rgb(0x7A, 0x3C, 0xE6),
-            title1: rgb(0x5B, 0x26, 0xBD),
+            title1: rgb(0x7A, 0x3C, 0xE6),
             bar: rgb(0x10, 0x0D, 0x22),
         }
     }
@@ -70,17 +71,17 @@ impl Theme {
             shadow: rgba(40, 30, 90, 70),
             on_accent: rgb(0xFF, 0xFF, 0xFF),
             title0: rgb(0x7A, 0x3C, 0xE6),
-            title1: rgb(0x5B, 0x26, 0xBD),
+            title1: rgb(0x7A, 0x3C, 0xE6),
             bar: rgb(0xFF, 0xFF, 0xFF),
         }
     }
     pub fn background(&self, w: f32, h: f32) -> Paint {
-        Paint::Linear { c0: self.bg1, c1: self.bg0, x0: 0.0, y0: 0.0, x1: w * 0.35, y1: h }
+        { let _ = (w, h); Paint::Solid(self.bg0) }
     }
     pub fn card_paint(&self, y: f32, h: f32) -> Paint {
-        Paint::vertical(mix(self.surface, 0xFFFF_FFFF, if self.dark { 0.05 } else { 0.0 }), self.surface, y, y + h)
+        { let _ = (y, h); Paint::Solid(self.surface) }
     }
     pub fn accent_paint(&self, x: f32, y: f32, w: f32, h: f32) -> Paint {
-        Paint::Linear { c0: self.accent2, c1: self.accent, x0: x, y0: y, x1: x + w, y1: y + h }
+        { let _ = (x, y, w, h); Paint::Solid(self.accent) }
     }
 }

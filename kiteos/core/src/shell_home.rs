@@ -46,11 +46,10 @@ pub(super) struct HL {
 }
 
 pub(super) fn btext(g: &mut Surface, s: &str, x: f32, y: f32, size: f32, c: Argb) {
-    g.text(s, x, y, size, c);
-    g.text(s, x + size / 14.0, y, size, c);
+    g.text_b(s, x, y, size, c);
 }
 pub(super) fn cbtext(g: &mut Surface, s: &str, cx: f32, y: f32, size: f32, c: Argb) {
-    let w = Surface::text_width(s, size);
+    let w = Surface::text_width_b(s, size);
     btext(g, s, cx - w / 2.0, y, size, c);
 }
 fn wrap2(s: &str, size: f32, maxw: f32) -> Vec<String> {
@@ -156,8 +155,7 @@ impl System {
             match *act {
                 HAct::Search => {
                     g.shadow(r.x, r.y + 4.0 * u, r.w, r.h, r.h / 2.0, 16.0 * u, rgba(0, 0, 0, 90));
-                    g.rrect(r.x, r.y, r.w, r.h, r.h / 2.0, rgba(12, 10, 22, 238));
-                    g.rrect_stroke(r.x, r.y, r.w, r.h, r.h / 2.0, 2.0 * u, rgba(255, 255, 255, 36));
+                    g.rrect(r.x, r.y, r.w, r.h, r.h * 0.3, rgba(12, 10, 22, 238));
                     btext(g, "K", r.x + 28.0 * u, r.y + 22.0 * u, 40.0 * u, rgb(0xE0, 0x3E, 0xA0));
                     g.text("Search Internet", r.x + 80.0 * u, r.y + (r.h - 25.0 * u) / 2.0, 25.0 * u, rgba(255, 255, 255, 235));
                     draw_icon(g, "scan", r.x + r.w - 56.0 * u, r.y + r.h / 2.0, 44.0 * u, rgba(255, 255, 255, 220));
@@ -168,7 +166,7 @@ impl System {
                     let k = if pr { 0.97 } else { 1.0 };
                     let (x, y, w, h) = (r.x + r.w * (1.0 - k) / 2.0, r.y + r.h * (1.0 - k) / 2.0, r.w * k, r.h * k);
                     g.shadow(x, y + 6.0 * u, w, h, 36.0 * u, 20.0 * u, rgba(0, 0, 20, 110));
-                    g.rrect(x, y, w, h, 36.0 * u, Paint::Linear { c0: c.c0, c1: c.c1, x0: x, y0: y, x1: x + w, y1: y + h });
+                    g.rrect(x, y, w, h, 14.0 * u, mix(c.c0, c.c1, 0.55));
                     let maxw = w - 250.0 * u;
                     let lines = wrap2(c.title, 27.0 * u, maxw);
                     let sub = if i == 1 { format!("{} apps installed \u{2022} Browse games", napps) } else { c.sub.to_string() };
@@ -189,7 +187,7 @@ impl System {
                     g.circle(ix, iy, 46.0 * u, rgba(255, 255, 255, 235));
                     draw_icon(g, c.icon, ix, iy, 58.0 * u, c.c1);
                     if focus {
-                        g.rrect_stroke(x - 5.0 * u, y - 5.0 * u, w + 10.0 * u, h + 10.0 * u, 41.0 * u, 5.0 * u, white);
+                        g.rrect_stroke(x - 5.0 * u, y - 5.0 * u, w + 10.0 * u, h + 10.0 * u, 19.0 * u, 5.0 * u, white);
                     }
                 }
                 HAct::Dock(i) => {
@@ -200,7 +198,7 @@ impl System {
                     let sz = r.w * k;
                     let (x, y) = (r.x + (r.w - sz) / 2.0, r.y + (r.h - sz) / 2.0);
                     g.shadow(x, y + 5.0 * u, sz, sz, sz * 0.3, 14.0 * u, rgba(0, 0, 20, 100));
-                    g.rrect(x, y, sz, sz, sz * 0.3, Paint::Linear { c0: mix(a.color, white, 0.28), c1: a.color, x0: x, y0: y, x1: x + sz, y1: y + sz });
+                    g.rrect(x, y, sz, sz, sz * 0.22, a.color);
                     draw_icon(g, &a.icon, x + sz / 2.0, y + sz / 2.0, sz * 0.56, white);
                     if focus {
                         g.rrect_stroke(x - 5.0 * u, y - 5.0 * u, sz + 10.0 * u, sz + 10.0 * u, sz * 0.3 + 5.0 * u, 4.5 * u, white);
