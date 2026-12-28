@@ -43,7 +43,7 @@ interface EngineSink {
     fun onUserData(bytes: ByteArray)
     fun onSnapshot(bytes: ByteArray)
     fun onExport(name: String, data: ByteArray)
-    fun onFps(fps: Int)
+    fun onFps(fps: Int, perf: String)
 }
 
 class Engine(private val ctx: Context, private val sink: EngineSink) {
@@ -70,6 +70,12 @@ class Engine(private val ctx: Context, private val sink: EngineSink) {
     private var frameNo = 0L
     private var presented = 0
     private var fpsStamp = 0L
+    private var hwCanvas = true
+    private var tStep = 0L
+    private var tCopy = 0L
+    private var tPost = 0L
+    private var nFr = 0
+    private var lastNo = 0L
     private var bitmap: Bitmap? = null
     private val paint = Paint()
     private var track: AudioTrack? = null
@@ -288,9 +294,12 @@ class Engine(private val ctx: Context, private val sink: EngineSink) {
         override fun doFrame(frameTimeNanos: Long) {
             if (handle == 0L || state != RunState.RUNNING) return
             frameNo++
+            val t0 = System.nanoTime()
             val shown = NativeBridge.nativeStep(handle, nowMs()) != 0
+            tStep += System.nanoTime() - t0
             if (shown || redraw) {
                 drawFrame()
+                nFr++
                 redraw = false
                 if (shown) presented++
             }
@@ -301,7 +310,9 @@ class Engine(private val ctx: Context, private val sink: EngineSink) {
             if (frameNo % 300L == 0L) pumpEnvironment()
             val t = SystemClock.elapsedRealtime()
             if (t - fpsStamp >= 1000) {
-                sink.onFps(presented)
+                val n = maxOf(nFr, 1)
+                sink.onFps(presented, "os %.1f  copy %.1f  post %.1f ms".format(tStep / 1e6 / maxOf(frameNo - lastNo, 1), tCopy / 1e6 / n, tPost / 1e6 / n))
+                tStep = 0; tCopy = 0; tPost = 0; nFr = 0; lastNo = frameNo
                 presented = 0
                 fpsStamp = t
             }
@@ -311,18 +322,24 @@ class Engine(private val ctx: Context, private val sink: EngineSink) {
 
     private fun drawFrame() {
         val bmp = bitmap ?: return
+        val a = System.nanoTime()
         if (NativeBridge.nativeRender(handle, bmp) != 0) return
+        val b = System.nanoTime()
         val sh = synchronized(surfaceLock) { holder } ?: return
+        // GPU-backed canvas: the bitmap is uploaded once and scaled by the GPU instead of the CPU.
         val c = try {
-            sh.lockCanvas()
+            if (hwCanvas) sh.lockHardwareCanvas() else sh.lockCanvas()
         } catch (_: Exception) {
-            null
+            hwCanvas = false
+            try { sh.lockCanvas() } catch (_: Exception) { null }
         } ?: return
         try {
             c.drawBitmap(bmp, null, Rect(0, 0, c.width, c.height), paint)
         } finally {
             sh.unlockCanvasAndPost(c)
         }
+        tCopy += b - a
+        tPost += System.nanoTime() - b
     }
 
     // ---- audio

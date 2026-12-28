@@ -43,6 +43,7 @@ class RunnerViewModel(app: Application) : AndroidViewModel(app), EngineSink {
     var runState by mutableStateOf(RunState.OFF); private set
     var statusMessage by mutableStateOf(""); private set
     var fps by mutableIntStateOf(0); private set
+    var perf by mutableStateOf(""); private set
     var rootAvailable by mutableStateOf<Boolean?>(null); private set
     var notice by mutableStateOf<String?>(null)
     var showRunner by mutableStateOf(false); private set
@@ -357,8 +358,8 @@ class RunnerViewModel(app: Application) : AndroidViewModel(app), EngineSink {
         }
     }
 
-    override fun onFps(fps: Int) {
-        main.post { this.fps = fps }
+    override fun onFps(fps: Int, perf: String) {
+        main.post { this.fps = fps; this.perf = perf }
     }
 
     override fun onCleared() {

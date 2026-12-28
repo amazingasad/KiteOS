@@ -248,7 +248,7 @@ fun RunnerScreen(vm: RunnerViewModel) {
         DisplayView(vm, Modifier.aspectRatio(ratio))
         if (vm.showFps && vm.runState == RunState.RUNNING) {
             Text(
-                "${vm.fps} fps",
+                "${vm.fps} fps  ${vm.perf}",
                 Modifier.align(Alignment.BottomStart).padding(6.dp).background(Color(0x99000000), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
                 color = Color.White, fontSize = 10.sp, fontFamily = FontFamily.Monospace,
             )
@@ -365,7 +365,7 @@ private fun StatusLine(vm: RunnerViewModel) {
             "KiteOS ${vm.current?.info?.version ?: ""} · ${vm.statusMessage.ifEmpty { vm.runState.name.lowercase() }}" + (if (p != null) " · ${p.w}×${p.h}" else ""),
             fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 2,
         )
-        if (vm.runState == RunState.RUNNING) Text("${vm.fps} fps", fontSize = 13.sp, color = Soft, fontFamily = FontFamily.Monospace)
+        if (vm.runState == RunState.RUNNING) Text("${vm.fps} fps  ${vm.perf}", fontSize = 13.sp, color = Soft, fontFamily = FontFamily.Monospace)
     }
 }
 

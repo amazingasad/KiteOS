@@ -65,7 +65,7 @@ Apps: **Browser** (tabs, search bar, history, bookmarks, downloads, permission p
 **Installer** (sideload `.kapp` packages with permission review and rollback), **Store** (catalog-driven storefront, pluggable server adapter), **Settings** (tabbed: Network, Display, Sound, Gestures, Security, System, Storage),
 Media (audio + video), **Calculator** (precedence parser), **Clock & Notes** (world clock, stopwatch, timer, notes), **Snake Classic**, **KaiBlocks**, 2048, Chess, Ludo, Cards.
 
-**KiteRunner** runs the same ROM ZIP edge-to-edge on any Android phone: native or scaled resolution, device profiles, rotate, FPS overlay, hardware keyboard, snapshots, and file transfer in/out of the OS.
+**KiteRunner** runs the same ROM ZIP edge-to-edge on any Android phone: native or scaled resolution, device profiles, rotate, FPS overlay with per-frame timings (OS / copy / present), hardware keyboard, snapshots, and file transfer in/out of the OS.
 
 Typeface: Open Sans (SIL Open Font License 1.1, `kiteos/core/src/fonts/OFL-OpenSans.txt`). Icons follow the KaiOS action-icon guide (solid fills, 32x32 grid). Styling follows KaiOS Smart Touch / Metro: flat tiles, no gradients or shadows.
 
